@@ -6,7 +6,7 @@ Creada por **Boldo3108** (Patricio, Chile). Todo en **español**: interfaz, mens
 - Repo: https://github.com/boldo3108/tempia (público)
 - Descarga: https://github.com/boldo3108/tempia/releases/latest/download/Tempia.exe
 - Se publica en su página **boldo3108.cl** (repo `boldo3108/portafolio`, ver más abajo)
-- Versión actual: **1.2.0** (`APP_VERSION` en `tempia.py`)
+- Versión actual: **1.3.0** (`APP_VERSION` en `tempia.py`)
 
 ## El dueño
 - No es programador: aprende con IA. Explicar en simple, sin jerga, y entregar cosas listas para usar.
@@ -18,7 +18,7 @@ Creada por **Boldo3108** (Patricio, Chile). Todo en **español**: interfaz, mens
 | Archivo | Qué es |
 |---|---|
 | `tempia.py` | Toda la app (~3000 líneas, tkinter). |
-| `requirements.txt` | psutil, nvidia-ml-py, pythonnet, pyinstaller |
+| `requirements.txt` | psutil, nvidia-ml-py, pythonnet, pyinstaller, pillow, pystray |
 | `descargar_lhm.ps1` | Baja LibreHardwareMonitor v0.9.6 (`LibreHardwareMonitor.zip`, net472) y copia sus DLL a `lhm/` |
 | `descargar_presentmon.ps1` | Baja PresentMon 2.5.1 (Intel, MIT) a `presentmon/PresentMon.exe` (FPS del modo mini) |
 | `CONSTRUIR_TEMPIA.bat` | Compila el .exe a mano en Windows (venv + LHM + PyInstaller) |
@@ -42,7 +42,9 @@ Creada por **Boldo3108** (Patricio, Chile). Todo en **español**: interfaz, mens
 5. **FPS** (`FPSReader`): lanza PresentMon (`--output_stdout`) solo mientras el modo mini está abierto con el elemento "fps"; cuenta cuadros por proceso en el último segundo y muestra el del programa en primer plano. Necesita admin.
 6. **`Monitor`**: hilo de lectura. `collect()` arma un "snapshot" (dict) con cpu, gpus, ram, parts, drives, net, disk_io, fans, others, warnings. `_apply_fans()` aplica Manual/Curva con seguridad (mín. 20 %, bombas 50 %, emergencia CPU≥90 °C / GPU≥88 °C → 100 %, vuelve a automático al cerrar). `diagnostics()` = texto de Configuración → Diagnóstico. `_demo()` = datos falsos.
 7. **Widgets** propios dibujados en Canvas: `Gauge`, `HBar`, `CoreBars`, `Spark`, `FlatButton`, `Segmented`, `InfoRow`. Tema oscuro (constantes `BG`, `CARD`, `ACCENT`…). `px()` escala por DPI.
-8. **`TempiaApp`**: ventana principal (tarjetas CPU, GPU, RAM, Discos, Red, Ventiladores, Otros sensores), ventanas de **Ventiladores**, **Configuración** (pestañas General, Ventana principal, Sensores, Modo mini, Diagnóstico, Acerca de), **Mi PC** y **modo mini** flotante. La UI se actualiza en `_render(snapshot)` vía `_poll()` (cola desde el hilo).
+8. **`TempiaApp`**: ventana principal (tarjetas CPU, GPU, RAM, Discos, Red, Ventiladores, Otros sensores), ventanas de **Ventiladores**, **Configuración** (pestañas General, Ventana principal, Sensores, Modo mini, Diagnóstico, Acerca de), **Mi PC** y **modo mini** flotante. El modo mini se dibuja como imagen con Pillow (`_mini_layout`, `_mini_text_layer`, `_mini_compose`) y en Windows se muestra con `LayeredWindow` (UpdateLayeredWindow, transparencia por píxel): la opacidad afecta solo al fondo. Tiene 6 tamaños (`MINI_SIZES`), resolución fija opcional (`res_w`/`res_h`), imagen de fondo JPG/PNG/GIF (`load_bg_frames`, copia en `%APPDATA%\Tempia\fondo_mini.*`, ajuste en `open_bg_editor`) y estilo de letras (`mini.style`: colores y sombra `SHADOWS`, dibujadas con `draw_texts`).
+9. **Pantalla secundaria** (`render_panel`, `PANEL_THEMES` con 10 temas, `_panel_bg`): panel tipo "sensor panel" diseñado en 480×320 y escalado; se abre en ventana o a pantalla completa en el monitor elegido (`list_monitors`). Se dibuja en un hilo aparte (`_update_panel` / `_show_panel_frame`). Configuración → Pantalla.
+10. **Bandeja del sistema** (`TrayIcon`, pystray): al minimizar, Tempia se esconde junto a la hora (`tray_minimize`). El menú llama a la interfaz con `ui_call` (cola `ui_q` que vacía `_poll`). PyInstaller necesita `--hidden-import pystray._win32`.
 
 ## Probar
 - En Windows: `python tempia.py` (para sensores reales: consola como administrador y `lhm/` descargado con `descargar_lhm.ps1`).
@@ -76,7 +78,7 @@ Autor de los commits: `Boldo3108 <135436320+boldo3108@users.noreply.github.com>`
 ## Pendientes / ideas (ordenadas por prioridad)
 1. Probar el .exe en el PC del dueño (temp. CPU con PawnIO, control de ventiladores, actualización automática 1.1.1 → siguiente).
 2. Si Tempia se cae o se mata desde el Administrador de tareas, los ventiladores quedan en la última velocidad manual: agregar un respaldo (ej. proceso vigía o tarea que los devuelva a automático).
-3. Ícono en la bandeja del sistema + iniciar con Windows (necesario para que la curva de ventiladores funcione siempre).
+3. ~~Ícono en la bandeja~~ (hecho en 1.3.0) + iniciar con Windows (necesario para que la curva de ventiladores funcione siempre).
 4. Overlay para OBS (fuente de navegador con fondo transparente) — el dueño hace stream en Twitch.
 5. Alertas (notificación de Windows / sonido) al pasar la temperatura límite.
 6. ~~FPS en el modo mini~~ hecho con PresentMon (falta probarlo en el PC real).

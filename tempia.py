@@ -30,8 +30,14 @@ try:
 except ImportError:  # pragma: no cover
     psutil = None
 
+try:  # imágenes de fondo del modo mini (JPG, PNG, GIF animado)
+    from PIL import Image as _PILImage  # noqa: F401
+    HAS_PIL = True
+except ImportError:  # pragma: no cover
+    HAS_PIL = False
+
 APP_NAME = "Tempia"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 APP_AUTHOR = "Boldo3108"
 GITHUB_REPO = "boldo3108/tempia"
 GITHUB_PAGE = f"https://github.com/{GITHUB_REPO}"
@@ -40,6 +46,7 @@ RELEASES_API = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 WEB_PAGE = "https://boldo3108.cl"
 PAWNIO_URL = "https://pawnio.eu/"
 IS_WIN = sys.platform.startswith("win")
+DEMO_NO_TRAY = os.environ.get("TEMPIA_NO_TRAY") == "1"
 DEMO = os.environ.get("TEMPIA_DEMO") == "1"
 
 # --------------------------------------------------------------------------- #
@@ -113,6 +120,639 @@ MINI_ITEM_NAMES = {
     "net_up": "Red subida", "clock": "Hora",
 }
 
+# Tamaños de letra del modo mini (título, valor) y textos "más anchos" para reservar espacio
+MINI_SIZES = {"xs": (6, 8), "small": (7, 10), "normal": (8, 13), "large": (10, 17), "xl": (12, 22),
+              "xxl": (15, 30)}
+MINI_SIZE_NAMES = [("xs", "Mini"), ("small", "Pequeño"), ("normal", "Normal"), ("large", "Grande"),
+                   ("xl", "Muy grande"), ("xxl", "Gigante")]
+MINI_SAMPLES = {"fps": "888", "cpu_temp": "100°C", "cpu_use": "100%", "cpu_freq": "5.00", "cpu_power": "888 W",
+                "gpu_temp": "100°C", "gpu_use": "100%", "gpu_hotspot": "100°C", "gpu_power": "888 W",
+                "vram": "88.8 GB", "ram": "100%", "fan": "8888 rpm", "net_down": "888.8 Mbps",
+                "net_up": "888.8 Mbps", "clock": "88:88"}
+MAX_GIF_FRAMES = 240
+
+
+def _rgb(hex_color):
+    h = hex_color.lstrip("#")
+    return tuple(int(h[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _flatten(frame):
+    """Pasa un cuadro a RGB poniendo el color de fondo de Tempia detrás de lo transparente."""
+    f = frame.convert("RGBA")
+    base = _PILImage.new("RGBA", f.size, _rgb(CARD) + (255,))
+    base.alpha_composite(f)
+    return base.convert("RGB")
+
+
+def first_frame(path):
+    from PIL import Image
+    im = Image.open(path)
+    n = getattr(im, "n_frames", 1)
+    out = _flatten(im)
+    out.n_frames = n
+    return out
+
+
+def load_bg_frames(path, W, H, zoom=1.0, fx=0.5, fy=0.5, dim=0, first_only=False):
+    """Recorta la imagen (o cada cuadro del GIF) al tamaño W×H: cubre todo, con zoom y posición."""
+    from PIL import Image, ImageSequence, ImageEnhance
+    im = Image.open(path)
+    frames, durs = [], []
+    for i, fr in enumerate(ImageSequence.Iterator(im)):
+        if i >= MAX_GIF_FRAMES or (first_only and i):
+            break
+        f = _flatten(fr)
+        s = max(W / f.width, H / f.height) * zoom
+        sw, sh = max(W, round(f.width * s)), max(H, round(f.height * s))
+        f = f.resize((sw, sh), Image.LANCZOS if i == 0 else Image.BILINEAR)
+        l, t = round((sw - W) * fx), round((sh - H) * fy)
+        f = f.crop((l, t, l + W, t + H))
+        if dim:
+            f = ImageEnhance.Brightness(f).enhance(1 - dim / 100)
+        frames.append(f)
+        durs.append(int(fr.info.get("duration") or 100))
+    return frames, durs
+
+
+# --------------------------------------------------------------------------- #
+#  Dibujo con Pillow: letras, sombras, ventana con transparencia real y monitores
+# --------------------------------------------------------------------------- #
+_FONT_FILES = {
+    "bold": ["segoeuib.ttf", "DejaVuSans-Bold.ttf"],
+    "semi": ["seguisb.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"],
+    "reg": ["segoeui.ttf", "DejaVuSans.ttf"],
+    "num": ["bahnschrift.ttf", "segoeuib.ttf", "DejaVuSans-Bold.ttf"],
+    "sym": ["seguisym.ttf", "segoeui.ttf", "DejaVuSans.ttf"],
+}
+_font_cache = {}
+
+SHADOWS = [("none", "Sin sombra"), ("soft", "Suave"), ("strong", "Fuerte"), ("outline", "Contorno"),
+           ("glow", "Brillo")]
+
+
+def pil_font(kind, size):
+    size = max(4, int(round(size)))
+    key = (kind, size)
+    f = _font_cache.get(key)
+    if f is not None:
+        return f
+    from PIL import ImageFont
+    fonts_dir = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+    for name in _FONT_FILES.get(kind, _FONT_FILES["reg"]):
+        for path in (os.path.join(fonts_dir, name), name):
+            try:
+                f = ImageFont.truetype(path, size)
+                break
+            except Exception:
+                continue
+        if f is not None:
+            break
+    if f is not None and kind == "num":
+        try:  # Bahnschrift es una fuente "variable": usamos su versión gruesa
+            f.set_variation_by_name("Bold")
+        except Exception:
+            pass
+    if f is None:
+        try:
+            f = ImageFont.load_default(size=size)
+        except TypeError:
+            f = ImageFont.load_default()
+    _font_cache[key] = f
+    return f
+
+
+def font_h(font):
+    a, d = font.getmetrics()
+    return a + d
+
+
+def draw_texts(size, items, shadow="soft", shadow_color="#000000"):
+    """Capa transparente con textos y su efecto. items: (x, y, texto, fuente, color_rgb, ancla)."""
+    from PIL import Image, ImageDraw, ImageFilter
+    layer = Image.new("RGBA", size, (0, 0, 0, 0))
+    sc = _rgb(shadow_color)
+    if shadow in ("soft", "strong", "glow") and items:
+        sh = Image.new("RGBA", size, (0, 0, 0, 0))
+        d = ImageDraw.Draw(sh)
+        for x, y, t, f, c, a in items:
+            if shadow == "glow":
+                col = c if shadow_color.lower() in ("#000000", "#000") else sc
+                d.text((x, y), t, font=f, fill=col + (255,), anchor=a, stroke_width=max(1, f.size // 12),
+                       stroke_fill=col + (255,))
+            elif shadow == "strong":
+                o = max(2, f.size // 12)
+                d.text((x + o, y + o), t, font=f, fill=sc + (255,), anchor=a, stroke_width=1, stroke_fill=sc + (255,))
+            else:
+                d.text((x + 1, y + 1), t, font=f, fill=sc + (255,), anchor=a, stroke_width=1, stroke_fill=sc + (255,))
+        if shadow == "soft":
+            sh = sh.filter(ImageFilter.GaussianBlur(1.6))
+        elif shadow == "glow":
+            sh = sh.filter(ImageFilter.GaussianBlur(4))
+            sh = Image.alpha_composite(sh, sh)
+        layer = Image.alpha_composite(layer, sh)
+    d = ImageDraw.Draw(layer)
+    for x, y, t, f, c, a in items:
+        if shadow == "outline":
+            d.text((x, y), t, font=f, fill=c + (255,), anchor=a, stroke_width=max(1, f.size // 9),
+                   stroke_fill=sc + (255,))
+        else:
+            d.text((x, y), t, font=f, fill=c + (255,), anchor=a)
+    return layer
+
+
+class LayeredWindow:
+    """Ventana de Windows con transparencia por píxel: el fondo puede ser translúcido y las letras no."""
+
+    def __init__(self, tkwin):
+        self.ok = False
+        if not IS_WIN:
+            return
+        try:
+            import ctypes
+            from ctypes import wintypes
+            self.ct = ctypes
+            u = ctypes.WinDLL("user32")
+            g = ctypes.WinDLL("gdi32")
+
+            class BITMAPINFOHEADER(ctypes.Structure):
+                _fields_ = [("biSize", wintypes.DWORD), ("biWidth", wintypes.LONG), ("biHeight", wintypes.LONG),
+                            ("biPlanes", wintypes.WORD), ("biBitCount", wintypes.WORD),
+                            ("biCompression", wintypes.DWORD), ("biSizeImage", wintypes.DWORD),
+                            ("biXPelsPerMeter", wintypes.LONG), ("biYPelsPerMeter", wintypes.LONG),
+                            ("biClrUsed", wintypes.DWORD), ("biClrImportant", wintypes.DWORD)]
+
+            class BITMAPINFO(ctypes.Structure):
+                _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", wintypes.DWORD * 3)]
+
+            class BLEND(ctypes.Structure):
+                _fields_ = [("op", ctypes.c_ubyte), ("flags", ctypes.c_ubyte), ("alpha", ctypes.c_ubyte),
+                            ("fmt", ctypes.c_ubyte)]
+            self.BITMAPINFO, self.BLEND = BITMAPINFO, BLEND
+            self.SIZE, self.POINT = wintypes.SIZE, wintypes.POINT
+            vp = ctypes.c_void_p
+            u.GetDC.argtypes, u.GetDC.restype = [vp], vp
+            u.ReleaseDC.argtypes = [vp, vp]
+            u.GetWindowLongW.argtypes, u.GetWindowLongW.restype = [vp, ctypes.c_int], ctypes.c_long
+            u.SetWindowLongW.argtypes, u.SetWindowLongW.restype = [vp, ctypes.c_int, ctypes.c_long], ctypes.c_long
+            u.UpdateLayeredWindow.argtypes = [vp, vp, ctypes.POINTER(wintypes.POINT), ctypes.POINTER(wintypes.SIZE),
+                                              vp, ctypes.POINTER(wintypes.POINT), wintypes.DWORD,
+                                              ctypes.POINTER(BLEND), wintypes.DWORD]
+            u.UpdateLayeredWindow.restype = wintypes.BOOL
+            g.CreateCompatibleDC.argtypes, g.CreateCompatibleDC.restype = [vp], vp
+            g.CreateDIBSection.argtypes = [vp, ctypes.POINTER(BITMAPINFO), ctypes.c_uint, ctypes.POINTER(vp), vp,
+                                           wintypes.DWORD]
+            g.CreateDIBSection.restype = vp
+            g.SelectObject.argtypes, g.SelectObject.restype = [vp, vp], vp
+            g.DeleteObject.argtypes = [vp]
+            g.DeleteDC.argtypes = [vp]
+            self.u, self.g = u, g
+            tkwin.update_idletasks()
+            self.hwnd = int(tkwin.wm_frame(), 16)
+            ex = u.GetWindowLongW(self.hwnd, -20)
+            u.SetWindowLongW(self.hwnd, -20, ex | 0x80000 | 0x80)   # WS_EX_LAYERED | WS_EX_TOOLWINDOW
+            self.ok = True
+        except Exception as e:  # pragma: no cover
+            print("Sin transparencia por píxel:", e)
+
+    def show(self, img):
+        if not self.ok:
+            return False
+        ct, u, g = self.ct, self.u, self.g
+        w, h = img.size
+        data = img.convert("RGBa").tobytes("raw", "BGRa")      # colores pre-multiplicados, como pide Windows
+        screen = u.GetDC(None)
+        mem = g.CreateCompatibleDC(screen)
+        bmi = self.BITMAPINFO()
+        bmi.bmiHeader.biSize = ct.sizeof(bmi.bmiHeader)
+        bmi.bmiHeader.biWidth, bmi.bmiHeader.biHeight = w, -h
+        bmi.bmiHeader.biPlanes, bmi.bmiHeader.biBitCount = 1, 32
+        bits = ct.c_void_p()
+        hbmp = g.CreateDIBSection(screen, ct.byref(bmi), 0, ct.byref(bits), None, 0)
+        ok = False
+        if hbmp and bits.value:
+            ct.memmove(bits, data, len(data))
+            old = g.SelectObject(mem, hbmp)
+            size, src = self.SIZE(w, h), self.POINT(0, 0)
+            blend = self.BLEND(0, 0, 255, 1)
+            ok = bool(u.UpdateLayeredWindow(self.hwnd, screen, None, ct.byref(size), mem, ct.byref(src), 0,
+                                            ct.byref(blend), 2))
+            g.SelectObject(mem, old)
+            g.DeleteObject(hbmp)
+        g.DeleteDC(mem)
+        u.ReleaseDC(None, screen)
+        return ok
+
+
+def list_monitors():
+    """Monitores conectados: [{x, y, w, h, primary, device}]."""
+    if not IS_WIN:
+        return []
+    out = []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MONITORINFOEXW(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT), ("rcWork", wintypes.RECT),
+                        ("dwFlags", wintypes.DWORD), ("szDevice", wintypes.WCHAR * 32)]
+        u = ctypes.WinDLL("user32")
+        proc_t = ctypes.WINFUNCTYPE(wintypes.BOOL, ctypes.c_void_p, ctypes.c_void_p,
+                                    ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+        u.GetMonitorInfoW.argtypes = [ctypes.c_void_p, ctypes.POINTER(MONITORINFOEXW)]
+        u.EnumDisplayMonitors.argtypes = [ctypes.c_void_p, ctypes.c_void_p, proc_t, wintypes.LPARAM]
+
+        def cb(hmon, hdc, rect, lp):
+            mi = MONITORINFOEXW()
+            mi.cbSize = ctypes.sizeof(mi)
+            if u.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                r = mi.rcMonitor
+                out.append({"x": r.left, "y": r.top, "w": r.right - r.left, "h": r.bottom - r.top,
+                            "primary": bool(mi.dwFlags & 1), "device": mi.szDevice})
+            return True
+        u.EnumDisplayMonitors(None, None, proc_t(cb), 0)
+    except Exception as e:  # pragma: no cover
+        print("No se pudieron listar los monitores:", e)
+    return out
+
+
+# --------------------------------------------------------------------------- #
+#  Pantalla secundaria (paneles tipo "sensor panel" para pantallitas de 3.5" a 7")
+# --------------------------------------------------------------------------- #
+PANEL_THEMES = {
+    "aurora": {"name": "Aurora", "bg": [(5, 18, 28), (8, 34, 48)], "fx": "aurora",
+               "fx_colors": [(20, 190, 130), (40, 110, 230), (30, 220, 200)], "accent": (45, 212, 191),
+               "center": (14, 120, 105), "dot": (52, 211, 153)},
+    "default": {"name": "Clásico", "bg": [(8, 12, 36), (16, 26, 70)], "fx": "vignette", "fx_colors": [],
+                "accent": (59, 130, 246), "center": (150, 30, 170), "dot": (56, 189, 248)},
+    "ember": {"name": "Brasa", "bg": [(28, 12, 6), (40, 18, 8)], "fx": "checker", "fx_colors": [(255, 120, 40)],
+              "accent": (234, 122, 44), "center": (175, 48, 18), "dot": (251, 146, 60)},
+    "grid": {"name": "Cuadrícula", "bg": [(6, 14, 38), (12, 26, 60)], "fx": "grid", "fx_colors": [(34, 211, 238)],
+             "accent": (34, 211, 238), "center": (16, 110, 150), "dot": (34, 211, 238)},
+    "nebula": {"name": "Nebulosa", "bg": [(16, 12, 52), (40, 22, 86)], "fx": "nebula",
+               "fx_colors": [(110, 60, 220), (40, 100, 220), (170, 60, 200)], "accent": (167, 139, 250),
+               "center": (120, 40, 175), "dot": (147, 197, 253)},
+    "neon": {"name": "Neón", "bg": [(36, 18, 92), (16, 44, 130)], "fx": "streaks", "fx_colors": [(130, 100, 255)],
+             "accent": (56, 189, 248), "center": (18, 26, 78), "dot": (34, 211, 238)},
+    "neon-ember": {"name": "Neón brasa", "bg": [(56, 8, 18), (120, 22, 30)], "fx": "streaks",
+                   "fx_colors": [(255, 90, 60)], "accent": (251, 113, 60), "center": (140, 18, 28),
+                   "dot": (251, 146, 60)},
+    "neon-sakura": {"name": "Neón sakura", "bg": [(52, 18, 92), (118, 32, 128)], "fx": "streaks",
+                    "fx_colors": [(255, 120, 210)], "accent": (244, 114, 182), "center": (105, 30, 140),
+                    "dot": (244, 114, 182)},
+    "neon-toxic": {"name": "Neón tóxico", "bg": [(4, 44, 36), (10, 86, 64)], "fx": "streaks",
+                   "fx_colors": [(80, 255, 170)], "accent": (74, 222, 128), "center": (10, 92, 82),
+                   "dot": (52, 211, 153)},
+    "sunset": {"name": "Atardecer", "bg": [(46, 16, 84), (150, 42, 112)], "fx": "glow",
+               "fx_colors": [(255, 90, 150), (255, 150, 90)], "accent": (244, 114, 182), "center": (175, 30, 95),
+               "dot": (244, 114, 182)},
+}
+PANEL_YELLOW = (250, 204, 21)
+PANEL_TEXT = (241, 245, 249)
+PANEL_SOFT = (203, 213, 225)
+DIAS = ["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"]
+MESES = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"]
+_panel_bg_cache = {}
+
+
+def _panel_bg(theme, W, H):
+    key = (theme, W, H)
+    if key in _panel_bg_cache:
+        return _panel_bg_cache[key]
+    from PIL import Image, ImageDraw, ImageFilter
+    th = PANEL_THEMES[theme]
+    rnd = random.Random(theme)
+    c1, c2 = th["bg"]
+    mask = Image.linear_gradient("L").rotate(-40, expand=True).resize((W, H))
+    img = Image.composite(Image.new("RGB", (W, H), c2), Image.new("RGB", (W, H), c1), mask).convert("RGBA")
+    fx = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(fx)
+    m = min(W, H)
+    kind, cols = th["fx"], th["fx_colors"]
+    if kind == "aurora":
+        for i, c in enumerate(cols * 2):
+            x0 = rnd.uniform(-0.3, 0.6) * W
+            y0 = rnd.uniform(-0.2, 0.3) * H
+            d.polygon([(x0, y0), (x0 + W * 0.5, y0 + H * 0.05), (x0 + W * 0.7, y0 + H * 0.25),
+                       (x0 + W * 0.1, y0 + H * 0.3)], fill=c + (70,))
+        fx = fx.filter(ImageFilter.GaussianBlur(m / 10))
+    elif kind == "nebula":
+        for _ in range(7):
+            c = rnd.choice(cols)
+            cx, cy, r = rnd.uniform(0, W), rnd.uniform(0, H), rnd.uniform(0.15, 0.4) * m
+            d.ellipse((cx - r, cy - r * 0.7, cx + r, cy + r * 0.7), fill=c + (80,))
+        fx = fx.filter(ImageFilter.GaussianBlur(m / 9))
+        d = ImageDraw.Draw(fx)
+        for _ in range(int(W * H / 2500)):
+            x, y = rnd.uniform(0, W), rnd.uniform(0, H)
+            a = rnd.randint(60, 200)
+            d.point((x, y), fill=(255, 255, 255, a))
+    elif kind == "streaks":
+        c = cols[0]
+        for _ in range(9):
+            x0 = rnd.uniform(-0.5, 1.0) * W
+            w = rnd.uniform(0.02, 0.12) * W
+            d.polygon([(x0, H), (x0 + w, H), (x0 + w + H * 0.9, 0), (x0 + H * 0.9, 0)],
+                      fill=c + (rnd.randint(18, 50),))
+        fx = fx.filter(ImageFilter.GaussianBlur(m / 90))
+        d = ImageDraw.Draw(fx)
+        for _ in range(4):
+            x0 = rnd.uniform(-0.3, 1.0) * W
+            d.line([(x0, H), (x0 + H * 0.9, 0)], fill=(255, 255, 255, 70), width=max(1, m // 300))
+    elif kind == "grid":
+        step = max(8, m // 20)
+        for x in range(0, W, step):
+            d.line([(x, 0), (x, H)], fill=cols[0] + (22,))
+        for y in range(0, H, step):
+            d.line([(0, y), (W, y)], fill=cols[0] + (22,))
+    elif kind == "checker":
+        step = max(6, m // 32)
+        for y in range(0, H, step):
+            for x in range(0, W, step):
+                if (x // step + y // step) % 2:
+                    d.rectangle((x, y, x + step - 1, y + step - 1), fill=(255, 255, 255, 9))
+        glow = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+        ImageDraw.Draw(glow).ellipse((-W * 0.2, H * 0.3, W * 0.6, H * 1.3), fill=cols[0] + (45,))
+        fx = Image.alpha_composite(fx, glow.filter(ImageFilter.GaussianBlur(m / 6)))
+    elif kind == "glow":
+        for i, c in enumerate(cols):
+            cx, cy = (W * 0.85, H * 0.9) if i == 0 else (W * 0.1, H * 0.05)
+            r = m * 0.55
+            d.ellipse((cx - r, cy - r, cx + r, cy + r), fill=c + (70,))
+        fx = fx.filter(ImageFilter.GaussianBlur(m / 6))
+    img = Image.alpha_composite(img, fx)
+    # viñeta suave en los bordes
+    vig = Image.new("L", (W, H), 0)
+    ImageDraw.Draw(vig).rectangle((0, 0, W, H), outline=255, width=max(2, m // 12))
+    vig = vig.filter(ImageFilter.GaussianBlur(m / 10))
+    img = Image.composite(Image.new("RGBA", (W, H), (0, 0, 0, 255)), img, vig.point(lambda v: v * 0.55))
+    img = img.convert("RGB")
+    if len(_panel_bg_cache) > 12:
+        _panel_bg_cache.clear()
+    _panel_bg_cache[key] = img
+    return img
+
+
+def _core_rgb(p):
+    if p is None:
+        return (71, 85, 105)
+    if p < 30:
+        return (34, 197, 94)
+    if p < 50:
+        return (45, 212, 191)
+    if p < 70:
+        return (250, 204, 21)
+    if p < 85:
+        return (251, 146, 60)
+    return (239, 68, 68)
+
+
+def _short_gpu(name):
+    n = str(name or "GPU")
+    for pre in ("NVIDIA GeForce ", "NVIDIA ", "AMD Radeon ", "Radeon ", "Intel(R) ", "Intel "):
+        if n.startswith(pre):
+            n = n[len(pre):]
+    return n.replace(" SUPER", " S").replace(" Ti", "Ti")[:16]
+
+
+def _drive_tag(name):
+    n = str(name or "").lower()
+    if "nvme" in n or any(k in n for k in ("980", "970", "990", "sn5", "sn7", "sn8", "p3", "p5", "kc3", "nv2")):
+        return "NVMe"
+    if "ssd" in n:
+        return "SSD"
+    if n.startswith(("st", "wdc", "wd", "toshiba", "hgst")) or "hdd" in n:
+        return "HDD"
+    return (str(name or "Disco").split() or ["Disco"])[0][:6]
+
+
+def render_panel(s, theme, W, H, fahrenheit=False, h24=True):
+    """Dibuja el panel completo (W×H) con los datos del snapshot. Devuelve una imagen RGB."""
+    from PIL import Image, ImageDraw
+    th = PANEL_THEMES.get(theme) or PANEL_THEMES["default"]
+    acc = th["accent"]
+    bg = _panel_bg(theme if theme in PANEL_THEMES else "default", W, H).copy()
+    sc = min(W / 480, H / 320)                     # el diseño base es 480 × 320
+    k = max(1.0, min(2.0, 1500 / (480 * sc)))      # súper-muestreo para que los círculos queden suaves
+    f = sc * k
+    DW, DH = int(480 * f), int(320 * f)
+    lay = Image.new("RGBA", (DW, DH), (0, 0, 0, 0))
+    d = ImageDraw.Draw(lay)
+
+    def S(v):
+        return v * f
+
+    def F(kind, size):
+        return pil_font(kind, size * f)
+
+    def T(c, unit=True):
+        if c is None:
+            return "—"
+        if fahrenheit:
+            return f"{c * 9 / 5 + 32:.0f}°F" if unit else f"{c * 9 / 5 + 32:.0f}°"
+        return f"{c:.0f}°C" if unit else f"{c:.0f}°"
+
+    def text(x, y, t, kind, size, fill, anchor="la"):
+        d.text((S(x), S(y)), t, font=F(kind, size), fill=fill, anchor=anchor)
+
+    def box(x0, y0, x1, y1):
+        d.rounded_rectangle((S(x0), S(y0), S(x1), S(y1)), radius=S(5), fill=(0, 0, 0, 80),
+                            outline=acc + (170,), width=max(1, int(S(1.2))))
+
+    def bar(x0, y, x1, frac, h=4.5):
+        d.rounded_rectangle((S(x0), S(y), S(x1), S(y + h)), radius=S(h / 2), fill=(255, 255, 255, 28))
+        frac = max(0.0, min(1.0, frac or 0))
+        if frac > 0.01:
+            d.rounded_rectangle((S(x0), S(y), S(x0 + (x1 - x0) * frac), S(y + h)), radius=S(h / 2),
+                                fill=PANEL_YELLOW + (255,))
+
+    cpu = s.get("cpu") or {}
+    g = (s.get("gpus") or [{}])[0] or {}
+    ram = s.get("ram") or {}
+    net = s.get("net") or {}
+
+    # esquinas decorativas
+    L = 14
+    for (cx, cy, dx, dy) in ((3, 3, 1, 1), (477, 3, -1, 1), (3, 317, 1, -1), (477, 317, -1, -1)):
+        d.line([(S(cx), S(cy + dy * L)), (S(cx), S(cy)), (S(cx + dx * L), S(cy))], fill=acc + (200,),
+               width=max(1, int(S(1.5))))
+
+    # hora y fecha
+    lt = time.localtime()
+    text(12, 4, time.strftime("%H:%M" if h24 else "%I:%M", lt), "num", 27, PANEL_TEXT + (255,))
+    text(14, 38, f"{DIAS[lt.tm_wday]} {lt.tm_mday:02d} {MESES[lt.tm_mon - 1]}", "semi", 10.5, PANEL_SOFT + (255,))
+
+    # leyenda
+    lx, ly = 166, 9
+    d.rounded_rectangle((S(lx), S(ly + 2), S(lx + 7), S(ly + 9)), radius=S(1.5), fill=th["dot"] + (255,))
+    text(lx + 13, ly, "Núcleos", "semi", 8.5, PANEL_TEXT + (255,))
+    for i, lab in enumerate(("% CPU", "CPU °C" if not fahrenheit else "CPU °F", "% RAM")):
+        y = ly + 15 * (i + 1)
+        d.line([(S(lx), S(y + 6)), (S(lx + 7), S(y + 6))], fill=PANEL_TEXT + (255,), width=max(1, int(S(1.6))))
+        text(lx + 13, y, lab, "semi", 8.5, PANEL_TEXT + (255,))
+
+    # anillo de la CPU
+    cx, cy = 118, 192
+    per = [p for p in (cpu.get("per_core") or []) if p is not None]
+    if per:
+        n = max(8, min(32, len(per)))
+        vals = per[:n] if len(per) >= n else per + [cpu.get("usage")] * (n - len(per))
+    else:
+        n, vals = 24, [cpu.get("usage")] * 24
+    seg = 360 / n
+    for i, v in enumerate(vals):
+        a0 = -90 + i * seg + seg * 0.14
+        d.arc((S(cx - 108), S(cy - 108), S(cx + 108), S(cy + 108)), a0, a0 + seg * 0.72,
+              fill=_core_rgb(v) + (255,), width=int(S(11)))
+    temp = cpu.get("temp")
+    rings = [(cpu.get("usage"), 92), ((temp or 0) / 100 if temp is not None else None, 84), (ram.get("pct"), 76)]
+    for i, (v, r) in enumerate(rings):
+        frac = (v / 100 if i != 1 else v) if v is not None else 0
+        d.arc((S(cx - r), S(cy - r), S(cx + r), S(cy + r)), 0, 360, fill=(255, 255, 255, 22), width=int(S(5)))
+        if frac > 0.005:
+            d.arc((S(cx - r), S(cy - r), S(cx + r), S(cy + r)), -90, -90 + 360 * min(1, frac),
+                  fill=PANEL_YELLOW + (255,), width=int(S(5)))
+    # centro con brillo del tema
+    from PIL import ImageFilter
+    glow = Image.new("RGBA", (DW, DH), (0, 0, 0, 0))
+    gd = ImageDraw.Draw(glow)
+    for i in range(10, 0, -1):
+        r = 66 * i / 10
+        c = tuple(int(th["center"][j] * (1.15 - i / 12) + 10 * (10 - i) / 10) for j in range(3))
+        gd.ellipse((S(cx - r), S(cy - r), S(cx + r), S(cy + r)), fill=c + (255,))
+    glow = glow.filter(ImageFilter.GaussianBlur(S(2)))
+    lay = Image.alpha_composite(glow, lay)
+    d = ImageDraw.Draw(lay)
+    d.ellipse((S(cx - 67), S(cy - 67), S(cx + 67), S(cy + 67)), outline=(255, 255, 255, 40), width=max(1, int(S(1))))
+    text(cx, cy - 40, "CPU", "semi", 10, PANEL_SOFT + (255,), "mm")
+    u = cpu.get("usage")
+    text(cx, cy - 10, f"{u:.0f}%" if u is not None else "—", "num", 34, PANEL_TEXT + (255,), "mm")
+    text(cx, cy + 20, T(temp), "num", 15, PANEL_YELLOW + (255,), "mm")
+    extra = []
+    if cpu.get("power"):
+        extra.append(f"{cpu['power']:.0f} W")
+    if cpu.get("freq"):
+        extra.append(f"{cpu['freq'] / 1000:.2f} GHz")
+    text(cx, cy + 40, " · ".join(extra) or " ", "semi", 8, PANEL_SOFT + (255,), "mm")
+
+    # panel GPU
+    x0, x1 = 244, 474
+    box(x0, 36, x1, 132)
+    text(x0 + 10, 43, f"GPU · {_short_gpu(g.get('name'))}", "semi", 9, PANEL_SOFT + (255,))
+    if g.get("power") is not None:
+        text(x1 - 10, 43, f"{g['power']:.0f} W", "semi", 9, PANEL_SOFT + (255,), "ra")
+    gu = g.get("usage")
+    text(x0 + 10, 58, f"{gu:.0f}%" if gu is not None else "—", "num", 26, PANEL_YELLOW + (255,))
+    text(x0 + 128, 74, T(g.get("temp")), "num", 15, PANEL_YELLOW + (255,), "mm")
+    mt, mu = g.get("mem_total"), g.get("mem_used")
+    if mt:
+        text(x1 - 10, 74, f"{(mu or 0) / 1024 ** 3:.1f} / {mt / 1024 ** 3:.0f} GB", "semi", 9.5,
+             PANEL_TEXT + (255,), "rm")
+    text(x0 + 10, 100, "GPU", "semi", 7.5, PANEL_SOFT + (255,))
+    text(x0 + 10, 113, "VRAM", "semi", 7.5, PANEL_SOFT + (255,))
+    bar(x0 + 50, 102, x1 - 10, (gu or 0) / 100)
+    bar(x0 + 50, 115, x1 - 10, (mu / mt) if (mu and mt) else 0)
+
+    # panel RAM
+    box(x0, 139, x1, 205)
+    text(x0 + 10, 145, "RAM", "semi", 9, PANEL_SOFT + (255,))
+    rp = ram.get("pct")
+    text(x0 + 10, 156, f"{rp:.0f}%" if rp is not None else "—", "num", 22, PANEL_YELLOW + (255,))
+    ram_t = None
+    for o in s.get("others") or []:
+        if any(w in str(o.get("name", "")).lower() for w in ("dimm", "memory", "memoria")):
+            ram_t = o.get("value")
+            break
+    if ram_t is not None:
+        text(x0 + 118, 169, T(ram_t), "num", 14, PANEL_TEXT + (255,), "mm")
+    if ram.get("total"):
+        text(x1 - 10, 169, f"{ram.get('used', 0) / 1024 ** 3:.1f} / {ram['total'] / 1024 ** 3:.0f} GB", "semi",
+             9.5, PANEL_TEXT + (255,), "rm")
+    bar(x0 + 10, 189, x1 - 10, (rp or 0) / 100)
+
+    # panel discos · placa · red
+    box(x0, 212, x1, 312)
+    text(x0 + 10, 218, "DISCOS · PLACA · RED", "semi", 9, PANEL_SOFT + (255,))
+    cols = [(_drive_tag(dv.get("name")), dv.get("temp")) for dv in (s.get("drives") or []) if dv.get("temp")][:3]
+    board = None
+    for o in s.get("others") or []:
+        if o.get("group") == "Placa madre":
+            if board is None or str(o.get("name")).lower() in ("system", "motherboard", "placa"):
+                board = o.get("value")
+    if board is not None:
+        cols.append(("Placa", board))
+    if cols:
+        cw = (x1 - x0 - 20) / max(1, len(cols))
+        for i, (lab, v) in enumerate(cols):
+            xx = x0 + 10 + cw * i
+            text(xx, 236, lab, "semi", 8, PANEL_SOFT + (255,))
+            text(xx, 249, T(v), "num", 15, PANEL_TEXT + (255,))
+    else:
+        text(x0 + 10, 245, "Sin sensores de disco", "semi", 9, PANEL_SOFT + (255,))
+    down, up = fmt_bytes(net.get("down") or 0, True), fmt_bytes(net.get("up") or 0, True)
+    d.polygon([(S(x0 + 10), S(289)), (S(x0 + 18), S(289)), (S(x0 + 14), S(296))], fill=acc + (255,))
+    text(x0 + 24, 292, down, "semi", 9.5, PANEL_TEXT + (255,), "lm")
+    ux = x1 - 10 - F("semi", 9.5).getlength(up) / f - 12
+    d.polygon([(S(ux), S(296)), (S(ux + 8), S(296)), (S(ux + 4), S(289))], fill=(244, 114, 182, 255))
+    text(x1 - 10, 292, up, "semi", 9.5, PANEL_TEXT + (255,), "rm")
+
+    # pie
+    text(14, 304, "TEMPIA", "semi", 7.5, PANEL_SOFT + (150,))
+
+    lay = lay.resize((int(480 * sc), int(320 * sc)), Image.LANCZOS)
+    bg.paste(lay, ((W - lay.width) // 2, (H - lay.height) // 2), lay)
+    return bg
+
+
+class TrayIcon:
+    """Ícono de Tempia en la bandeja del sistema (la zona de íconos ocultos, junto a la hora)."""
+
+    def __init__(self, app):
+        self.ok = False
+        self.icon = None
+        if not IS_WIN or DEMO_NO_TRAY:
+            return
+        try:
+            import pystray
+            from PIL import Image
+            png = resource_path("tempia.png")
+            img = Image.open(png) if os.path.exists(png) else Image.new("RGB", (64, 64), _rgb(ACCENT))
+            item = pystray.MenuItem
+            menu = pystray.Menu(
+                item("Abrir Tempia", lambda: app.ui_call(app.show_main), default=True),
+                item("Modo mini", lambda: app.ui_call(lambda: app.open_mini())),
+                item("Pantalla secundaria", lambda: app.ui_call(app.toggle_panel)),
+                pystray.Menu.SEPARATOR,
+                item("Salir", lambda: app.ui_call(app.on_close)))
+            self.icon = pystray.Icon("Tempia", img, f"Tempia {APP_VERSION}", menu)
+            threading.Thread(target=self.icon.run, daemon=True).start()
+            self.ok = True
+        except Exception as e:  # pragma: no cover
+            print("Sin ícono en la bandeja:", e)
+
+    def set_title(self, text):
+        if self.ok:
+            try:
+                self.icon.title = text[:120]
+            except Exception:
+                pass
+
+    def notify(self, text):
+        if self.ok:
+            try:
+                self.icon.notify(text, "Tempia")
+            except Exception:
+                pass
+
+    def stop(self):
+        if self.ok:
+            try:
+                self.icon.stop()
+            except Exception:
+                pass
+            self.ok = False
+
+
 CARD_NAMES = [("cpu", "CPU"), ("gpu", "GPU"), ("ram", "Memoria RAM"), ("disks", "Discos"),
               ("net", "Red"), ("fans", "Ventiladores"), ("others", "Otros sensores")]
 
@@ -152,7 +792,14 @@ DEFAULT_CONFIG = {
         "labels": True,
         "topmost": True,
         "pos": "",
+        "res_w": 0,         # resolución fija del modo mini (0 = automática)
+        "res_h": 0,
+        "bg": {"file": "", "zoom": 1.0, "x": 0.5, "y": 0.5, "dim": 35},   # imagen de fondo
+        # colores de títulos/números ("" = automático) y efecto de las letras
+        "style": {"value_color": "", "title_color": "", "shadow": "soft", "shadow_color": "#000000"},
     },
+    "tray_minimize": True,
+    "panel": {"theme": "default", "target": "window480", "autostart": False, "h24": True},
 }
 
 
@@ -1867,13 +2514,25 @@ class TempiaApp:
         self.q = queue.Queue(maxsize=2)
         self.running = True
         self.mini = None
+        self._mini_layered = None
+        self._mini_frames = []
         self.fps_reader = None
+        self.ui_q = queue.Queue()
+        self.panel_win = None
+        self._panel_exec = None
+        self._panel_future = None
+        self._tray_tip_shown = False
+        self._tray_title_t = 0
         self.fan_win = None
         self.settings_win = None
         self.last = None
 
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.tray = TrayIcon(self)
+        self.root.bind("<Unmap>", self._on_unmap, add="+")
+        if self.cfg["panel"].get("autostart"):
+            self.root.after(1500, self.open_panel)
         self.worker = threading.Thread(target=self._worker, daemon=True)
         self.worker.start()
         self.root.after(200, self._poll)
@@ -2178,6 +2837,19 @@ class TempiaApp:
                 snap = self.q.get_nowait()
         except queue.Empty:
             pass
+        while True:
+            try:
+                fn = self.ui_q.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception:  # pragma: no cover
+                import traceback
+                traceback.print_exc()
+        if not self.running:
+            return
+        self._show_panel_frame()
         if snap is not None:
             self.last = snap
             try:
@@ -2315,6 +2987,12 @@ class TempiaApp:
 
         if self.mini is not None:
             self._render_mini(s)
+        if push and self.panel_win is not None:
+            self._update_panel(s)
+        if push and self.tray is not None and time.time() - self._tray_title_t > 2:
+            self._tray_title_t = time.time()
+            g = (s.get("gpus") or [{}])[0] or {}
+            self.tray.set_title(f"Tempia · CPU {self.t(s['cpu'].get('temp'))} · GPU {self.t(g.get('temp'))}")
         if self.fan_win is not None:
             self._update_fan_window(s)
 
@@ -2763,7 +3441,7 @@ class TempiaApp:
         w = tk.Toplevel(self.root)
         w.title("Tempia — Configuración")
         w.configure(bg=BG)
-        w.geometry(f"{px(780)}x{px(580)}")
+        w.geometry(f"{px(780)}x{px(670)}")
         w.minsize(px(640), px(440))
         w.attributes("-topmost", bool(self.cfg.get("topmost")))
         w.protocol("WM_DELETE_WINDOW", self.close_settings)
@@ -2775,7 +3453,7 @@ class TempiaApp:
             anchor="w", padx=px(14), pady=(px(16), px(10)))
         self.nav_btns = {}
         for key, label in (("general", "General"), ("main", "Ventana principal"), ("sensors", "Sensores"),
-                           ("mini", "Modo mini"), ("diag", "Diagnóstico"),
+                           ("mini", "Modo mini"), ("panel", "Pantalla"), ("diag", "Diagnóstico"),
                            ("about", "Acerca de")):
             b = FlatButton(nav, label, lambda k=key: self._settings_tab(k), bg=CARD, font_size=10)
             b.configure(anchor="w")
@@ -2808,6 +3486,7 @@ class TempiaApp:
             b.set_active(k == tab)
         for ch in self.settings_body.winfo_children():
             ch.destroy()
+        self._settings_current = tab
         getattr(self, f"_tab_{tab}")(self.settings_body)
 
     def _set(self, key, value, layout=False):
@@ -2844,6 +3523,9 @@ class TempiaApp:
         make_check(box, "Siempre visible (encima de otras ventanas)", bool(self.cfg["topmost"]),
                    lambda v: (self.cfg.update(topmost=v), self.root.attributes("-topmost", v),
                               save_config(self.cfg), self._refresh_buttons())).pack(anchor="w")
+        make_check(box, "Al minimizar, guardar Tempia junto a la hora (íconos ocultos de la barra de tareas)",
+                   bool(self.cfg.get("tray_minimize", True)),
+                   lambda v: (self.cfg.update(tray_minimize=v), save_config(self.cfg))).pack(anchor="w")
 
     def _tab_main(self, p):
         box = self._section(p, "Secciones visibles", "Marca lo que quieres ver en la ventana principal.")
@@ -2911,8 +3593,55 @@ class TempiaApp:
         canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", wheel))
         canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
 
+    def _scrollable(self, p):
+        """Contenedor con barra de desplazamiento para pestañas largas."""
+        canvas = tk.Canvas(p, bg=BG, highlightthickness=0)
+        sb = tk.Scrollbar(p, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        canvas.pack(side="left", fill="both", expand=True)
+        inner = tk.Frame(canvas, bg=BG)
+        wid = canvas.create_window(0, 0, window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.bind("<Configure>", lambda e: canvas.itemconfigure(wid, width=e.width - px(6)))
+
+        def wheel(e):
+            try:
+                canvas.yview_scroll(int(-e.delta / 120), "units")
+            except tk.TclError:
+                pass
+        canvas.bind("<Enter>", lambda e: canvas.bind_all("<MouseWheel>", wheel))
+        canvas.bind("<Leave>", lambda e: canvas.unbind_all("<MouseWheel>"))
+        inner.bind("<Destroy>", lambda e: canvas.unbind_all("<MouseWheel>"), add="+")
+        return inner
+
+    def _color_row(self, box, label, current, auto_text, on_change):
+        """Fila: [Automático] [■ color] para elegir un color o volver al automático."""
+        from tkinter import colorchooser
+        r = tk.Frame(box, bg=CARD)
+        r.pack(fill="x", pady=px(3))
+        tk.Label(r, text=label, bg=CARD, fg=TEXT, font=(FONT, 10), width=16, anchor="w").pack(side="left")
+        b_auto = FlatButton(r, auto_text, lambda: pick(None), active=not current, bg=CARD_2)
+        b_auto.pack(side="left")
+        sw = tk.Label(r, text="  Elegir color  " if not current else f"  {current.upper()}  ",
+                      bg=current or CARD_2, fg=("#000000" if current and sum(_rgb(current)) > 380 else TEXT),
+                      font=(FONT, 9, "bold"), cursor="hand2", padx=px(6), pady=px(4))
+        sw.pack(side="left", padx=(px(6), 0))
+
+        def pick(color="ask"):
+            if color == "ask":
+                res = colorchooser.askcolor(color=current or "#ffffff", parent=self.settings_win,
+                                            title=f"Tempia — {label}")
+                if not res or not res[1]:
+                    return
+                color = res[1]
+            on_change(color or "")
+            self._settings_tab(self._settings_current)
+        sw.bind("<Button-1>", lambda e: pick("ask"))
+
     def _tab_mini(self, p):
         m = self.cfg["mini"]
+        p = self._scrollable(p)
 
         def upd(key, value):
             m[key] = value
@@ -2931,45 +3660,210 @@ class TempiaApp:
                     items.sort(key=order.index)
                 upd("items", items)
             make_check(grid, MINI_ITEM_NAMES[key], key in m["items"], cb).grid(
-                row=i // 2, column=i % 2, sticky="w", padx=(0, px(30)), pady=px(1))
+                row=i // 3, column=i % 3, sticky="w", padx=(0, px(18)), pady=0)
         tk.Label(box, text="FPS: muestra los cuadros por segundo del juego que tengas en primer plano. "
                            "Solo se mide mientras el modo mini está abierto (en juegos en pantalla completa "
                            "exclusiva el modo mini puede quedar tapado: usa «ventana sin bordes»).",
-                 bg=CARD, fg=DIM, font=(FONT, 8), justify="left", wraplength=px(520)).pack(anchor="w", pady=(px(6), 0))
+                 bg=CARD, fg=DIM, font=(FONT, 8), justify="left", wraplength=px(500)).pack(anchor="w", pady=(px(6), 0))
 
         box = self._section(p, "Apariencia")
         rows = [("Orientación", "orientation", [("horizontal", "Horizontal"), ("vertical", "Vertical")]),
-                ("Tamaño", "size", [("small", "Pequeño"), ("normal", "Normal"), ("large", "Grande")])]
+                ("Tamaño", "size", MINI_SIZE_NAMES)]
         for label, key, opts in rows:
             r = tk.Frame(box, bg=CARD)
             r.pack(fill="x", pady=px(3))
             tk.Label(r, text=label, bg=CARD, fg=TEXT, font=(FONT, 10), width=14, anchor="w").pack(side="left")
-            Segmented(r, opts, m[key], lambda v, k=key: upd(k, v)).pack(side="left")
+            Segmented(r, opts, m[key], lambda v, k=key: upd(k, v), font_size=8 if key == "size" else 9).pack(
+                side="left")
+
+        # Resolución fija: ancho × alto (vacío = automática)
         r = tk.Frame(box, bg=CARD)
         r.pack(fill="x", pady=px(3))
-        tk.Label(r, text="Opacidad", bg=CARD, fg=TEXT, font=(FONT, 10), width=14, anchor="w").pack(side="left")
+        tk.Label(r, text="Resolución", bg=CARD, fg=TEXT, font=(FONT, 10), width=14, anchor="w").pack(side="left")
+
+        def entry(val):
+            e = tk.Entry(r, width=6, bg=CARD_2, fg=TEXT, insertbackground=TEXT, relief="flat", justify="center",
+                         font=(FONT, 10), highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT)
+            if val:
+                e.insert(0, str(val))
+            return e
+        ew = entry(m.get("res_w") or "")
+        ew.pack(side="left", ipady=px(3))
+        tk.Label(r, text="×", bg=CARD, fg=MUTED, font=(FONT, 11, "bold")).pack(side="left", padx=px(6))
+        eh = entry(m.get("res_h") or "")
+        eh.pack(side="left", ipady=px(3))
+        tk.Label(r, text="px", bg=CARD, fg=MUTED, font=(FONT, 9)).pack(side="left", padx=(px(4), px(10)))
+        res_msg = tk.Label(box, text="", bg=CARD, fg=DIM, font=(FONT, 8), justify="left")
+
+        def apply_res(e=None):
+            try:
+                w_, h_ = int(ew.get().strip()), int(eh.get().strip())
+            except ValueError:
+                res_msg.configure(text="Escribe dos números, por ejemplo 400 × 80.", fg=WARN_YELLOW)
+                return
+            w_, h_ = min(1920, max(80, w_)), min(1080, max(30, h_))
+            ew.delete(0, "end"), ew.insert(0, str(w_))
+            eh.delete(0, "end"), eh.insert(0, str(h_))
+            m["res_w"], m["res_h"] = w_, h_
+            save_config(self.cfg)
+            self.rebuild_mini()
+            res_msg.configure(text=f"Modo mini fijo en {w_} × {h_} px.", fg=OK_GREEN)
+
+        def auto_res():
+            ew.delete(0, "end")
+            eh.delete(0, "end")
+            m["res_w"] = m["res_h"] = 0
+            save_config(self.cfg)
+            self.rebuild_mini()
+            res_msg.configure(text="Automática: se ajusta a lo que muestras.", fg=DIM)
+        ew.bind("<Return>", apply_res)
+        eh.bind("<Return>", apply_res)
+        FlatButton(r, "Aplicar", apply_res, bg=CARD_2, font_size=8, padx=10, pady=3).pack(side="left")
+        FlatButton(r, "Automática", auto_res, bg=CARD_2, font_size=8, padx=10, pady=3).pack(
+            side="left", padx=(px(6), 0))
+        res_msg.configure(text=(f"Modo mini fijo en {m['res_w']} × {m['res_h']} px." if m.get("res_w")
+                                else "Vacío = automática (se ajusta a lo que muestras). Ej.: 400 × 80."))
+        res_msg.pack(anchor="w", padx=(px(118), 0))
+
+        r = tk.Frame(box, bg=CARD)
+        r.pack(fill="x", pady=px(3))
+        tk.Label(r, text="Opacidad fondo", bg=CARD, fg=TEXT, font=(FONT, 10), width=14, anchor="w").pack(side="left")
         ol = tk.Label(r, text=f"{m['opacity']}%", bg=CARD, fg=TEXT, font=(FONT, 10, "bold"), width=5)
 
         def op(v):
             m["opacity"] = int(float(v))
             ol.configure(text=f"{m['opacity']}%")
             save_config(self.cfg)
-            if self.mini is not None:
-                try:
-                    self.mini.attributes("-alpha", m["opacity"] / 100)
-                except Exception:
-                    pass
-        dark_scale(r, op, m["opacity"], 30, 100, 240).pack(side="left", padx=(0, px(8)))
+            self.refresh_mini_style()
+        dark_scale(r, op, m["opacity"], 0, 100, 240).pack(side="left", padx=(0, px(8)))
         ol.pack(side="left")
+        tk.Label(box, text="Solo se vuelve transparente el fondo: los números se ven siempre al 100 %. "
+                           "Con 0 % quedan solo los números flotando (arrástralo tomándolo de un número).",
+                 bg=CARD, fg=DIM, font=(FONT, 8), justify="left", wraplength=px(400)).pack(
+            anchor="w", padx=(px(118), 0))
+
+        # Fondo: imagen JPG / PNG / GIF animado
+        r = tk.Frame(box, bg=CARD)
+        r.pack(fill="x", pady=(px(6), px(3)))
+        tk.Label(r, text="Fondo", bg=CARD, fg=TEXT, font=(FONT, 10), width=14, anchor="w").pack(side="left")
+        bgc = m.get("bg") or {}
+        has_bg = bool(bgc.get("file")) and os.path.exists(bgc.get("file", ""))
+        sw = self.settings_win
+        FlatButton(r, "🖼  Cambiar imagen…" if has_bg else "🖼  Subir imagen…",
+                   lambda: self.choose_mini_bg(sw), bg=CARD_2).pack(side="left")
+        if has_bg:
+            FlatButton(r, "✥  Ajustar", lambda: self.open_bg_editor(sw), bg=CARD_2).pack(side="left", padx=(px(6), 0))
+            FlatButton(r, "✕  Quitar", lambda: (self.remove_mini_bg(), self._settings_tab("mini")),
+                       bg=CARD_2).pack(side="left", padx=(px(6), 0))
+            ext = os.path.splitext(bgc["file"])[1].upper().lstrip(".")
+            tk.Label(r, text=f"✓ {ext}", bg=CARD, fg=OK_GREEN, font=(FONT, 9, "bold")).pack(side="left", padx=px(8))
+        tk.Label(box, text="Puedes subir JPG, PNG o GIF animado. Ejemplos: una foto o wallpaper (.jpg), "
+                           "el logo de tu canal de Twitch (.png, también con fondo transparente) o un GIF "
+                           "animado de tu juego favorito (.gif). Al subirla podrás moverla y hacer zoom.",
+                 bg=CARD, fg=DIM, font=(FONT, 8), justify="left", wraplength=px(400)).pack(
+            anchor="w", padx=(px(118), 0))
+        if not HAS_PIL:
+            tk.Label(box, text="(No disponible: falta el componente de imágenes Pillow)", bg=CARD, fg=WARN_YELLOW,
+                     font=(FONT, 8)).pack(anchor="w", padx=(px(118), 0))
         make_check(box, "Mostrar títulos (CPU °, GPU %, …)", m["labels"],
                    lambda v: upd("labels", v)).pack(anchor="w", pady=(px(4), 0))
         make_check(box, "Siempre encima de todo (juegos, OBS…)", m["topmost"],
                    lambda v: upd("topmost", v)).pack(anchor="w")
+
+        # Números y títulos: colores y sombra
+        stl = m.setdefault("style", dict(DEFAULT_CONFIG["mini"]["style"]))
+        for k_, v_ in DEFAULT_CONFIG["mini"]["style"].items():
+            stl.setdefault(k_, v_)
+
+        def set_style(key, value):
+            stl[key] = value
+            save_config(self.cfg)
+            self.refresh_mini_style()
+        box = self._section(p, "Números y títulos", "Elige los colores y el efecto de las letras del modo mini.")
+        self._color_row(box, "Color de números", stl["value_color"], "Automático (según temp.)",
+                        lambda c: set_style("value_color", c))
+        self._color_row(box, "Color de títulos", stl["title_color"], "Por componente",
+                        lambda c: set_style("title_color", c))
+        r = tk.Frame(box, bg=CARD)
+        r.pack(fill="x", pady=px(3))
+        tk.Label(r, text="Efecto", bg=CARD, fg=TEXT, font=(FONT, 10), width=16, anchor="w").pack(side="left")
+        Segmented(r, SHADOWS, stl["shadow"], lambda v: set_style("shadow", v), font_size=8).pack(side="left")
+        self._color_row(box, "Color del efecto", "" if stl["shadow_color"].lower() == "#000000"
+                        else stl["shadow_color"], "Negro", lambda c: set_style("shadow_color", c or "#000000"))
+        tk.Label(box, text="«Brillo» usa el color de cada número si el color del efecto es negro.",
+                 bg=CARD, fg=DIM, font=(FONT, 8)).pack(anchor="w", pady=(px(4), 0))
+
         r = tk.Frame(p, bg=BG)
-        r.pack(fill="x", pady=(px(10), 0))
+        r.pack(fill="x", pady=(px(10), px(6)))
         FlatButton(r, "▣  Abrir modo mini", self.open_mini, bg=CARD).pack(side="left")
         tk.Label(r, text="Arrástralo para moverlo · doble clic o ✕ para volver",
                  bg=BG, fg=DIM, font=(FONT, 9)).pack(side="left", padx=px(10))
+
+    def _tab_panel(self, p):
+        pc = self.cfg["panel"]
+        p = self._scrollable(p)
+
+        def setp(key, value, reopen=False):
+            pc[key] = value
+            save_config(self.cfg)
+            if reopen and self.panel_win is not None:
+                self.close_panel()
+                self.open_panel()
+            self._settings_tab("panel")
+
+        box = self._section(p, "Pantalla secundaria",
+                            "Un panel con CPU, GPU, RAM, discos y red para una pantallita extra (3.5\", 5\", 7\"…) "
+                            "conectada por HDMI o USB-C como un monitor más. También sirve en un segundo monitor.")
+        tk.Label(box, text="Tema", bg=CARD, fg=TEXT, font=(FONT, 10, "bold")).pack(anchor="w")
+        grid = tk.Frame(box, bg=CARD)
+        grid.pack(fill="x", pady=(px(4), px(8)))
+        for i, (key, th) in enumerate(PANEL_THEMES.items()):
+            FlatButton(grid, th["name"], lambda k=key: setp("theme", k), active=pc.get("theme") == key,
+                       bg=CARD_2, font_size=9).grid(row=i // 5, column=i % 5, sticky="ew", padx=px(2), pady=px(2))
+        for c in range(5):
+            grid.columnconfigure(c, weight=1)
+        prev = tk.Label(box, bg=CARD, bd=0)
+        prev.pack(anchor="w", pady=(0, px(6)))
+        if HAS_PIL:
+            from PIL import ImageTk
+            class _D:
+                _demo_state, _demo_fans = {"t": 5}, {}
+            demo = self.last or Monitor._demo(_D())
+            img = render_panel(demo, pc.get("theme", "default"), px(420), px(280), bool(self.cfg["fahrenheit"]),
+                               bool(pc.get("h24", True)))
+            self._panel_prev = ImageTk.PhotoImage(img, master=prev)
+            prev.configure(image=self._panel_prev)
+
+        box = self._section(p, "Dónde mostrarla")
+        opts = [("window480", "Ventana 480×320"), ("window800", "Ventana 800×480")]
+        for i, mo in enumerate(list_monitors()):
+            name = f"Monitor {i + 1}: {mo['w']}×{mo['h']}" + (" (principal)" if mo["primary"] else "")
+            opts.append(("mon:" + mo["device"], name))
+        cur = pc.get("target") or "window480"
+        for key, name in opts:
+            make_check(box, name + ("  — pantalla completa" if key.startswith("mon:") else ""), cur == key,
+                       lambda v, k=key: setp("target", k, reopen=True)).pack(anchor="w")
+        tk.Label(box, text="Elige la pantallita en la lista de monitores. Si solo tienes un monitor, prueba con "
+                           "una ventana. Las pantallas USB que no aparecen como monitor en Windows (tipo "
+                           "«Turing Smart Screen») no son compatibles.",
+                 bg=CARD, fg=DIM, font=(FONT, 8), justify="left", wraplength=px(500)).pack(anchor="w", pady=(px(4), 0))
+
+        box = self._section(p, "Opciones")
+        make_check(box, "Reloj de 24 horas", bool(pc.get("h24", True)),
+                   lambda v: setp("h24", v)).pack(anchor="w")
+        make_check(box, "Abrir la pantalla al iniciar Tempia", bool(pc.get("autostart")),
+                   lambda v: (pc.update(autostart=v), save_config(self.cfg))).pack(anchor="w")
+
+        r = tk.Frame(p, bg=BG)
+        r.pack(fill="x", pady=(px(10), px(6)))
+        if self.panel_win is None:
+            FlatButton(r, "▶  Abrir pantalla", lambda: (self.open_panel(), self._settings_tab("panel")),
+                       bg="#14532d").pack(side="left")
+        else:
+            FlatButton(r, "■  Cerrar pantalla", lambda: (self.close_panel(), self._settings_tab("panel")),
+                       bg=CARD).pack(side="left")
+        tk.Label(r, text="Para cerrarla: doble clic sobre ella o tecla Esc", bg=BG, fg=DIM,
+                 font=(FONT, 9)).pack(side="left", padx=px(10))
 
     def _tab_diag(self, p):
         tk.Label(p, text="Diagnóstico de sensores", bg=BG, fg=TEXT, font=(FONT, 11, "bold")).pack(
@@ -3124,99 +4018,496 @@ class TempiaApp:
         self.root.after(300, self.on_close)
 
     # ================================================================ modo mini
+    # El modo mini se dibuja como imagen (Pillow). En Windows se muestra con transparencia por píxel:
+    # la opacidad afecta solo al fondo y los números siempre se ven al 100 %.
     def rebuild_mini(self):
         if self.mini is not None:
             pos = f"+{self.mini.winfo_x()}+{self.mini.winfo_y()}"
             self.cfg["mini"]["pos"] = pos
+            self._stop_mini_anim()
             self.mini.destroy()
             self.mini = None
             self.open_mini(keep_main=True)
 
+    def _mini_style(self):
+        st = dict(DEFAULT_CONFIG["mini"]["style"])
+        st.update(self.cfg["mini"].get("style") or {})
+        return st
+
+    def _mini_layout(self):
+        """Tamaño y posiciones del modo mini (en píxeles reales)."""
+        mc = self.cfg["mini"]
+        tsz, vsz = MINI_SIZES.get(mc["size"], MINI_SIZES["normal"])
+        k = 4 / 3 * Scale.f
+        ft = pil_font("semi", tsz * k)
+        fv = pil_font("num", vsz * k * 1.08)
+        fs = pil_font("sym", 9 * k)
+        items = mc["items"] or ["cpu_temp"]
+        titles = {key: t for key, t, _c in MINI_ITEMS}
+        labels = bool(mc["labels"])
+        padx, pady, gap, side = px(10), px(6), px(14), px(20)
+        th = font_h(ft) if labels else 0
+        vh = font_h(fv)
+        slots = []
+        if mc["orientation"] == "vertical":
+            tw = max((ft.getlength(titles[key]) for key in items), default=0) if labels else 0
+            vw = max(fv.getlength(MINI_SAMPLES.get(key, "888")) for key in items)
+            rh = max(th, vh) + px(2)
+            cw = tw + (gap if labels else 0) + vw
+            ch = rh * len(items)
+            for i, key in enumerate(items):
+                cy = i * rh + rh / 2
+                slots.append((key, (0, cy, "lm"), (cw, cy, "rm")))
+        else:
+            x = 0
+            for key in items:
+                w = max(ft.getlength(titles[key]) if labels else 0, fv.getlength(MINI_SAMPLES.get(key, "888")))
+                slots.append((key, (x, 0, "la"), (x, th, "la")))
+                x += w + gap
+            cw, ch = x - gap, th + vh
+        W, H = cw + padx * 2 + side, ch + pady * 2
+        rw, rh_ = int(mc.get("res_w") or 0), int(mc.get("res_h") or 0)
+        if rw > 0 and rh_ > 0:
+            W, H = rw, rh_
+        ox = max(padx, (W - side - cw) / 2)
+        oy = max(px(2), (H - ch) / 2)
+        slots = [(key, (ox + a, oy + b, c), (ox + d, oy + e, g)) for key, (a, b, c), (d, e, g) in slots]
+        return {"W": int(W), "H": int(H), "slots": slots, "ft": ft, "fv": fv, "fs": fs, "labels": labels,
+                "side": side, "items": items}
+
+    def _mini_text_layer(self, lay, vals):
+        """Capa con títulos, números, ✕ y ⚙, con los colores y la sombra elegidos."""
+        st = self._mini_style()
+        colors = {key: c for key, _t, c in MINI_ITEMS}
+        titles = {key: t for key, t, _c in MINI_ITEMS}
+        items = []
+        for key, (tx, ty, ta), (vx, vy, va) in lay["slots"]:
+            if lay["labels"]:
+                items.append((tx, ty, titles[key], lay["ft"], _rgb(st["title_color"] or colors[key]), ta))
+            txt, col = vals.get(key, ("—", TEXT))
+            items.append((vx, vy, txt, lay["fv"], _rgb(st["value_color"] or col), va))
+        W = lay["W"]
+        items.append((W - px(10), px(10), "✕", lay["fs"], _rgb(MUTED), "mm"))
+        items.append((W - px(10), px(26), "⚙", lay["fs"], _rgb(MUTED), "mm"))
+        return draw_texts((lay["W"], lay["H"]), items, st["shadow"], st["shadow_color"])
+
+    def _mini_compose(self, lay, frame, text_layer, opacity):
+        """Fondo (color o imagen) con la opacidad elegida + la capa de texto al 100 %."""
+        from PIL import Image, ImageDraw
+        a = int(round(max(0, min(100, opacity)) * 2.55))
+        W, H = lay["W"], lay["H"]
+        if frame is not None:
+            base = frame.convert("RGBA")
+            base.putalpha(a)
+        else:
+            base = Image.new("RGBA", (W, H), _rgb(CARD) + (a,))
+        if a:
+            ImageDraw.Draw(base).rectangle((0, 0, W - 1, H - 1), outline=_rgb(BORDER) + (a,))
+        return Image.alpha_composite(base, text_layer)
+
+    def _mini_bg_frames(self, W, H, first_only=False):
+        """Fondo del modo mini ya recortado al tamaño (lista de imágenes PIL + duraciones)."""
+        bg = dict(DEFAULT_CONFIG["mini"]["bg"], **(self.cfg["mini"].get("bg") or {}))
+        path = bg.get("file")
+        if not HAS_PIL or not path or not os.path.exists(path):
+            return None, None
+        key = (path, os.path.getmtime(path), W, H, bg["zoom"], bg["x"], bg["y"], bg["dim"], first_only)
+        cache = getattr(self, "_mini_bg_cache", None)
+        if cache and cache[0] == key:
+            return cache[1], cache[2]
+        try:
+            frames, durs = load_bg_frames(path, W, H, bg["zoom"], bg["x"], bg["y"], bg["dim"], first_only)
+        except Exception as e:
+            print("No se pudo cargar el fondo:", e)
+            return None, None
+        self._mini_bg_cache = (key, frames, durs)
+        return frames, durs
+
+    def _stop_mini_anim(self):
+        job = getattr(self, "_mini_anim_job", None)
+        if job:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        self._mini_anim_job = None
+
+    def _mini_present(self):
+        """Vuelve a dibujar el modo mini con el cuadro de fondo actual y los últimos números."""
+        if self.mini is None or self._mini_text is None:
+            return
+        frames = self._mini_frames
+        frame = frames[self._mini_frame_i % len(frames)] if frames else None
+        img = self._mini_compose(self._mini_lay, frame, self._mini_text, self.cfg["mini"]["opacity"])
+        if self._mini_layered is not None and self._mini_layered.ok:
+            if self._mini_layered.show(img):
+                return
+        # respaldo (sin transparencia por píxel): se pinta sobre un color sólido
+        from PIL import Image, ImageTk
+        flat = Image.new("RGB", img.size, _rgb(CARD))
+        flat.paste(img, (0, 0), img)
+        self._mini_photo = ImageTk.PhotoImage(flat, master=self.mini)
+        self._mini_canvas.itemconfigure(self._mini_img_id, image=self._mini_photo)
+
     def open_mini(self, keep_main=False):
         if self.mini is not None:
             return
+        if not HAS_PIL:
+            from tkinter import messagebox
+            messagebox.showerror("Tempia", "Falta el componente de imágenes (Pillow) para el modo mini.")
+            return
         mc = self.cfg["mini"]
-        sizes = {"small": (7, 10), "normal": (8, 13), "large": (10, 18)}
-        tsz, vsz = sizes.get(mc["size"], sizes["normal"])
+        lay = self._mini_layout()
+        W, H = lay["W"], lay["H"]
         m = tk.Toplevel(self.root)
         m.overrideredirect(True)
         m.attributes("-topmost", bool(mc["topmost"]))
-        try:
-            m.attributes("-alpha", mc["opacity"] / 100)
-        except Exception:
-            pass
-        m.configure(bg=BORDER)
-        inner = tk.Frame(m, bg=CARD)
-        inner.pack(fill="both", expand=True, padx=1, pady=1)
-        self.mini_labels = {}
-        items = mc["items"] or ["cpu_temp"]
-        colors = {k: c for k, _t, c in MINI_ITEMS}
-        titles = {k: t for k, t, _c in MINI_ITEMS}
-        vertical = mc["orientation"] == "vertical"
-        body = tk.Frame(inner, bg=CARD)
-        body.pack(side="left", fill="both", expand=True, padx=px(10), pady=px(6))
-        for i, key in enumerate(items):
-            if vertical:
-                fr = tk.Frame(body, bg=CARD)
-                fr.pack(fill="x", pady=px(1))
-                if mc["labels"]:
-                    tk.Label(fr, text=titles[key], bg=CARD, fg=colors[key],
-                             font=(FONT, tsz, "bold")).pack(side="left", padx=(0, px(14)))
-                lv = tk.Label(fr, text="—", bg=CARD, fg=TEXT, font=(FONT, vsz, "bold"))
-                lv.pack(side="right")
-            else:
-                fr = tk.Frame(body, bg=CARD)
-                fr.pack(side="left", padx=(0 if i == 0 else px(14), 0))
-                if mc["labels"]:
-                    tk.Label(fr, text=titles[key], bg=CARD, fg=colors[key],
-                             font=(FONT, tsz, "bold")).pack(anchor="w")
-                lv = tk.Label(fr, text="—", bg=CARD, fg=TEXT, font=(FONT, vsz, "bold"))
-                lv.pack(anchor="w")
-            self.mini_labels[key] = lv
-        side = tk.Frame(inner, bg=CARD)
-        side.pack(side="right", fill="y", padx=(0, px(4)), pady=px(2))
-        close = tk.Label(side, text="✕", bg=CARD, fg=DIM, font=(FONT, 9), cursor="hand2")
-        close.pack(side="top")
-        gear = tk.Label(side, text="⚙", bg=CARD, fg=DIM, font=(FONT, 9), cursor="hand2")
-        gear.pack(side="top")
+        m.configure(bg=CARD)
+        pos = mc.get("pos") or f"+{self.root.winfo_screenwidth() - px(420)}+{px(40)}"
+        m.geometry(f"{W}x{H}{pos}")
+        self.mini = m
+        self._mini_lay = lay
+        self._mini_vals = None
+        self._mini_text = None
+        self._mini_frame_i = 0
+        frames, durs = self._mini_bg_frames(W, H)
+        self._mini_frames = frames or []
+        m.update_idletasks()
+        self._mini_layered = LayeredWindow(m)
+        if not self._mini_layered.ok:
+            self._mini_layered = None
+            try:
+                m.attributes("-alpha", max(0.3, mc["opacity"] / 100))
+            except Exception:
+                pass
+            self._mini_canvas = tk.Canvas(m, width=W, height=H, bg=CARD, highlightthickness=0, bd=0)
+            self._mini_canvas.pack()
+            self._mini_img_id = self._mini_canvas.create_image(0, 0, anchor="nw")
+        target = self._mini_canvas if self._mini_layered is None else m
 
-        def start(e):
-            m._dx, m._dy = e.x_root - m.winfo_x(), e.y_root - m.winfo_y()
+        def on_press(e):
+            if e.x >= W - lay["side"] and e.y < px(18):
+                self.close_mini()
+            elif e.x >= W - lay["side"] and e.y < px(34):
+                self.open_settings("mini")
+            else:
+                m._dx, m._dy = e.x_root - m.winfo_x(), e.y_root - m.winfo_y()
 
         def drag(e):
-            m.geometry(f"+{e.x_root - m._dx}+{e.y_root - m._dy}")
-
-        def all_children(w):
-            out = [w]
-            for ch in w.winfo_children():
-                out.extend(all_children(ch))
-            return out
-        for w in all_children(m):
-            if w in (close, gear):
-                continue
-            w.bind("<ButtonPress-1>", start)
-            w.bind("<B1-Motion>", drag)
-            w.bind("<Double-Button-1>", lambda e: self.close_mini())
-        close.bind("<Button-1>", lambda e: self.close_mini())
-        gear.bind("<Button-1>", lambda e: self.open_settings("mini"))
-        pos = mc.get("pos")
-        m.geometry(pos if pos else f"+{self.root.winfo_screenwidth() - px(420)}+{px(40)}")
-        self.mini = m
+            if hasattr(m, "_dx"):
+                m.geometry(f"+{e.x_root - m._dx}+{e.y_root - m._dy}")
+        target.bind("<ButtonPress-1>", on_press)
+        target.bind("<B1-Motion>", drag)
+        target.bind("<ButtonRelease-1>", lambda e: m.__dict__.pop("_dx", None))
+        target.bind("<Double-Button-1>", lambda e: self.close_mini())
+        target.bind("<Motion>", lambda e: target.configure(
+            cursor="hand2" if e.x >= W - lay["side"] and e.y < px(34) else ""))
+        if len(self._mini_frames) > 1:
+            def step():
+                if self.mini is None:
+                    return
+                self._mini_frame_i = (self._mini_frame_i + 1) % len(self._mini_frames)
+                self._mini_present()
+                self._mini_anim_job = self.root.after(max(30, durs[self._mini_frame_i]), step)
+            self._mini_anim_job = self.root.after(max(30, durs[0]), step)
         self._sync_fps()
         if not keep_main:
             self.root.withdraw()
-        if self.last:
-            self._render_mini(self.last)
+        self._render_mini(self.last or {})
+
+    def _render_mini(self, s):
+        if self.mini is None:
+            return
+        vals = {}
+        for key in self._mini_lay["items"]:
+            try:
+                vals[key] = self._mini_value(key, s) if s else ("—", DIM)
+            except Exception:
+                vals[key] = ("—", DIM)
+        if vals != self._mini_vals or self._mini_text is None:
+            self._mini_vals = vals
+            self._mini_text = self._mini_text_layer(self._mini_lay, vals)
+            self._mini_present()
+
+    def refresh_mini_style(self):
+        """Redibuja el modo mini (colores, sombra u opacidad) sin cerrarlo."""
+        if self.mini is not None:
+            self._mini_text = None
+            self._render_mini(self.last or {})
 
     def close_mini(self):
         if self.mini is None:
             return
         self.cfg["mini"]["pos"] = f"+{self.mini.winfo_x()}+{self.mini.winfo_y()}"
         save_config(self.cfg)
+        self._stop_mini_anim()
         self.mini.destroy()
         self.mini = None
+        self._mini_frames = []
         self._sync_fps()
         self.root.deiconify()
+
+    # ------------------------------------------------------ fondo del modo mini
+    def choose_mini_bg(self, parent=None):
+        from tkinter import filedialog, messagebox
+        if not HAS_PIL:
+            messagebox.showerror("Tempia", "Falta el componente de imágenes (Pillow).", parent=parent)
+            return
+        path = filedialog.askopenfilename(
+            parent=parent, title="Elige una imagen para el fondo del modo mini",
+            filetypes=[("Imágenes", "*.jpg *.jpeg *.png *.gif *.webp *.bmp"), ("JPG", "*.jpg *.jpeg"),
+                       ("PNG", "*.png"), ("GIF animado", "*.gif"), ("Todos los archivos", "*.*")])
+        if not path:
+            return
+        try:
+            from PIL import Image
+            with Image.open(path) as im:
+                im.verify()
+        except Exception:
+            messagebox.showerror("Tempia", "Ese archivo no es una imagen que Tempia pueda abrir.\n"
+                                           "Usa JPG, PNG o GIF.", parent=parent)
+            return
+        # se guarda una copia, así funciona aunque borres o muevas el original
+        import shutil
+        folder = os.path.dirname(config_path())
+        for fn in os.listdir(folder):
+            if fn.startswith("fondo_mini."):
+                try:
+                    os.remove(os.path.join(folder, fn))
+                except Exception:
+                    pass
+        ext = os.path.splitext(path)[1].lower() or ".png"
+        dest = os.path.join(folder, "fondo_mini" + ext)
+        shutil.copyfile(path, dest)
+        self.cfg["mini"]["bg"] = {"file": dest, "zoom": 1.0, "x": 0.5, "y": 0.5, "dim": 35}
+        save_config(self.cfg)
+        self.open_bg_editor(parent)
+
+    def remove_mini_bg(self):
+        bg = self.cfg["mini"].get("bg") or {}
+        fn = bg.get("file")
+        if fn and os.path.exists(fn):
+            try:
+                os.remove(fn)
+            except Exception:
+                pass
+        self.cfg["mini"]["bg"] = dict(DEFAULT_CONFIG["mini"]["bg"])
+        save_config(self.cfg)
+        self.rebuild_mini()
+
+    def open_bg_editor(self, parent=None):
+        """Ventana para ajustar el fondo: arrastrar para mover, zoom y oscurecer, con vista previa real."""
+        bg = dict(DEFAULT_CONFIG["mini"]["bg"], **(self.cfg["mini"].get("bg") or {}))
+        if not bg.get("file") or not os.path.exists(bg["file"]):
+            return
+        from PIL import Image, ImageTk, ImageEnhance
+        lay = self._mini_layout()
+        W, H = lay["W"], lay["H"]
+        src = first_frame(bg["file"])
+        st = dict(bg)
+        w = tk.Toplevel(parent or self.root)
+        w.title("Tempia — Ajustar fondo")
+        w.configure(bg=BG)
+        w.resizable(False, False)
+        w.attributes("-topmost", True)
+        w.transient(parent or self.root)
+        tk.Label(w, text="Ajustar fondo", bg=BG, fg=TEXT, font=(FONT, 13, "bold")).pack(
+            anchor="w", padx=px(18), pady=(px(14), 0))
+        tk.Label(w, text="Así se verá el modo mini. Arrastra la imagen para moverla y usa el zoom para acercarla.",
+                 bg=BG, fg=MUTED, font=(FONT, 9), wraplength=px(520), justify="left").pack(
+            anchor="w", padx=px(18), pady=(0, px(10)))
+        holder = tk.Frame(w, bg=BORDER)
+        holder.pack(padx=px(18), pady=(0, px(6)))
+        cv = tk.Canvas(holder, width=W, height=H, bg=BG, highlightthickness=0, bd=0)
+        cv.pack(padx=1, pady=1)
+        if getattr(src, "n_frames", 1) > 1:
+            tk.Label(w, text="Es un GIF animado: aquí ves el primer cuadro; en el modo mini se mueve.",
+                     bg=BG, fg=DIM, font=(FONT, 8)).pack(anchor="w", padx=px(18))
+        img_id = cv.create_image(0, 0, anchor="nw")
+        s = self.last or {}
+        vals = {key: (self._mini_value(key, s) if s else ("—", DIM)) for key in lay["items"]}
+        text_layer = self._mini_text_layer(lay, vals)
+        state = {"scaled": None, "photo": None}
+
+        def rescale():
+            sc_ = max(W / src.width, H / src.height) * st["zoom"]
+            sw, sh = max(W, round(src.width * sc_)), max(H, round(src.height * sc_))
+            state["scaled"] = src.resize((sw, sh), Image.LANCZOS)
+            redraw()
+
+        def redraw():
+            im = state["scaled"]
+            l = round((im.width - W) * st["x"])
+            t = round((im.height - H) * st["y"])
+            crop = im.crop((l, t, l + W, t + H))
+            if st["dim"]:
+                crop = ImageEnhance.Brightness(crop).enhance(1 - st["dim"] / 100)
+            comp = self._mini_compose(lay, crop, text_layer, self.cfg["mini"]["opacity"])
+            flat = Image.new("RGB", comp.size, _rgb(BG))
+            flat.paste(comp, (0, 0), comp)
+            state["photo"] = ImageTk.PhotoImage(flat, master=w)
+            cv.itemconfigure(img_id, image=state["photo"])
+
+        def press(e):
+            state["drag"] = (e.x, e.y, st["x"], st["y"])
+
+        def move(e):
+            if "drag" not in state:
+                return
+            x0, y0, fx, fy = state["drag"]
+            im = state["scaled"]
+            ox, oy = im.width - W, im.height - H
+            if ox > 0:
+                st["x"] = min(1.0, max(0.0, fx - (e.x - x0) / ox))
+            if oy > 0:
+                st["y"] = min(1.0, max(0.0, fy - (e.y - y0) / oy))
+            redraw()
+        cv.bind("<ButtonPress-1>", press)
+        cv.bind("<B1-Motion>", move)
+        cv.configure(cursor="fleur")
+
+        box = tk.Frame(w, bg=CARD, highlightthickness=1, highlightbackground=BORDER)
+        box.pack(fill="x", padx=px(18), pady=(px(8), 0))
+        inner = tk.Frame(box, bg=CARD)
+        inner.pack(fill="x", padx=px(12), pady=px(10))
+        for label, key, lo, hi, fmt, conv in (("Zoom", "zoom", 100, 400, "{:.0f}%", 100),
+                                              ("Oscurecer", "dim", 0, 85, "{:.0f}%", 1)):
+            r = tk.Frame(inner, bg=CARD)
+            r.pack(fill="x", pady=px(2))
+            tk.Label(r, text=label, bg=CARD, fg=TEXT, font=(FONT, 10), width=11, anchor="w").pack(side="left")
+            val = tk.Label(r, text=fmt.format(st[key] * conv), bg=CARD, fg=TEXT, font=(FONT, 10, "bold"), width=6)
+
+            def cb(v, k=key, c=conv, l=val, f=fmt):
+                st[k] = float(v) / c
+                l.configure(text=f.format(float(v)))
+                rescale() if k == "zoom" else redraw()
+            dark_scale(r, cb, st[key] * conv, lo, hi, 260).pack(side="left", padx=(0, px(8)))
+            val.pack(side="left")
+        tk.Label(inner, text="«Oscurecer» ayuda a que los números se lean bien sobre fotos claras.",
+                 bg=CARD, fg=DIM, font=(FONT, 8)).pack(anchor="w", pady=(px(4), 0))
+
+        btns = tk.Frame(w, bg=BG)
+        btns.pack(fill="x", padx=px(18), pady=px(14))
+
+        def center():
+            st["x"], st["y"] = 0.5, 0.5
+            redraw()
+
+        def finish(save):
+            if save:
+                self.cfg["mini"]["bg"] = {k: st[k] for k in ("file", "zoom", "x", "y", "dim")}
+                save_config(self.cfg)
+            w.destroy()
+            self.rebuild_mini()
+            if self.settings_win is not None and getattr(self, "_settings_current", "") == "mini":
+                self._settings_tab("mini")
+        FlatButton(btns, "Centrar", center, bg=CARD).pack(side="left")
+        FlatButton(btns, "✓  Guardar", lambda: finish(True), bg="#14532d").pack(side="right")
+        FlatButton(btns, "Cancelar", lambda: finish(False), bg=CARD).pack(side="right", padx=(0, px(6)))
+        w.protocol("WM_DELETE_WINDOW", lambda: finish(False))
+        rescale()
+        w.grab_set()
+
+    # ============================================================ pantalla secundaria
+    def _panel_rect(self):
+        pc = self.cfg["panel"]
+        tgt = pc.get("target") or "window480"
+        if tgt.startswith("mon:"):
+            for mo in list_monitors():
+                if mo["device"] == tgt[4:]:
+                    return True, mo["w"], mo["h"], mo["x"], mo["y"]
+        if tgt == "window800":
+            return False, 800, 480, None, None
+        return False, 480, 320, None, None
+
+    def toggle_panel(self):
+        self.close_panel() if self.panel_win is not None else self.open_panel()
+
+    def open_panel(self):
+        if self.panel_win is not None or not HAS_PIL:
+            return
+        full, W, H, X, Y = self._panel_rect()
+        w = tk.Toplevel(self.root)
+        w.configure(bg="#000000")
+        if full:
+            w.overrideredirect(True)
+            w.geometry(f"{W}x{H}+{X}+{Y}")
+        else:
+            w.title("Tempia — Pantalla")
+            w.geometry(f"{W}x{H}")
+            w.resizable(False, False)
+        w.protocol("WM_DELETE_WINDOW", self.close_panel)
+        lbl = tk.Label(w, bg="#000000", bd=0, highlightthickness=0)
+        lbl.pack(fill="both", expand=True)
+        for ev in ("<Escape>", "<Double-Button-1>"):
+            w.bind(ev, lambda e: self.close_panel())
+        self.panel_win, self.panel_lbl, self.panel_size = w, lbl, (W, H)
+        self._panel_future = None
+        self._panel_photo = None
+        self._update_panel(self.last or {}, force=True)
+
+    def close_panel(self):
+        if self.panel_win is not None:
+            self.panel_win.destroy()
+        self.panel_win = None
+
+    def _update_panel(self, s, force=False):
+        """Dibuja el panel en un hilo aparte (no frena la ventana principal)."""
+        if self.panel_win is None or not s:
+            return
+        if self._panel_future is not None and not self._panel_future.done():
+            return
+        if self._panel_exec is None:
+            from concurrent.futures import ThreadPoolExecutor
+            self._panel_exec = ThreadPoolExecutor(max_workers=1)
+        W, H = self.panel_size
+        pc = self.cfg["panel"]
+        self._panel_future = self._panel_exec.submit(render_panel, s, pc.get("theme", "default"), W, H,
+                                                     bool(self.cfg["fahrenheit"]), bool(pc.get("h24", True)))
+
+    def _show_panel_frame(self):
+        fut = getattr(self, "_panel_future", None)
+        if fut is None or not fut.done() or self.panel_win is None:
+            return
+        self._panel_future = None
+        try:
+            img = fut.result()
+        except Exception as e:  # pragma: no cover
+            print("Error dibujando la pantalla:", e)
+            return
+        from PIL import ImageTk
+        self._panel_photo = ImageTk.PhotoImage(img, master=self.panel_win)
+        self.panel_lbl.configure(image=self._panel_photo)
+
+    # ============================================================ bandeja del sistema
+    def ui_call(self, fn):
+        """Para llamar a la interfaz desde otro hilo (el ícono de la bandeja)."""
+        self.ui_q.put(fn)
+
+    def show_main(self):
+        if self.mini is not None:
+            self.close_mini()
+        self.root.deiconify()
+        self.root.state("normal")
+        self.root.lift()
+        try:
+            self.root.focus_force()
+        except Exception:
+            pass
+
+    def _on_unmap(self, e):
+        if e.widget is not self.root or not self.cfg.get("tray_minimize", True):
+            return
+        if self.tray is None or not self.tray.ok:
+            return
+
+        def go():
+            if self.root.state() == "iconic":
+                self.root.withdraw()
+                if not self._tray_tip_shown:
+                    self._tray_tip_shown = True
+                    self.tray.notify("Tempia sigue funcionando aquí. Haz clic en el ícono para volver a abrirla.")
+        self.root.after(60, go)
 
     def _sync_fps(self):
         """PresentMon corre solo mientras el modo mini está abierto y muestra FPS."""
@@ -3280,12 +4571,6 @@ class TempiaApp:
             return time.strftime("%H:%M"), TEXT
         return "—", DIM
 
-    def _render_mini(self, s):
-        for key, lv in self.mini_labels.items():
-            txt, col = self._mini_value(key, s)
-            if lv.cget("text") != txt or lv.cget("fg") != col:
-                lv.configure(text=txt, fg=col)
-
     # ================================================================== cierre
     def on_close(self):
         try:
@@ -3299,6 +4584,11 @@ class TempiaApp:
         if self.fps_reader is not None:
             self.fps_reader.stop()
             self.fps_reader = None
+        self.close_panel()
+        if self._panel_exec is not None:
+            self._panel_exec.shutdown(wait=False)
+        if self.tray is not None:
+            self.tray.stop()
         self.running = False  # el hilo devuelve los ventiladores a automático y cierra sensores
         self.root.destroy()
 
