@@ -37,7 +37,7 @@ except ImportError:  # pragma: no cover
     HAS_PIL = False
 
 APP_NAME = "Tempia"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 APP_AUTHOR = "Boldo3108"
 GITHUB_REPO = "boldo3108/tempia"
 GITHUB_PAGE = f"https://github.com/{GITHUB_REPO}"
@@ -753,6 +753,299 @@ class TrayIcon:
             self.ok = False
 
 
+# --------------------------------------------------------------------------- #
+#  Ver en el celular: servidor web pequeño en la red de la casa (misma Wi-Fi)
+# --------------------------------------------------------------------------- #
+PHONE_PORT = 8085
+
+PHONE_HTML = r"""<!DOCTYPE html>
+<html lang="es"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0f17">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="/manifest.json">
+<link rel="icon" href="/icon.png">
+<link rel="apple-touch-icon" href="/icon.png">
+<title>Tempia</title>
+<style>
+:root{--bg:#0b0f17;--card:#141a25;--card2:#1a2130;--border:#242d3d;--track:#232b3a;--text:#e8edf5;--muted:#8a94a8;
+--dim:#5b6578;--accent:#22d3ee;--cpu:#38bdf8;--gpu:#a3e635;--ram:#c084fc;--disk:#f59e0b;--fan:#2dd4bf;
+--ok:#34d399;--warn:#fbbf24;--orange:#fb923c;--hot:#f87171}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:"Segoe UI",system-ui,-apple-system,Roboto,sans-serif}
+body{padding:calc(env(safe-area-inset-top) + 12px) 14px calc(env(safe-area-inset-bottom) + 18px)}
+header{display:flex;align-items:center;gap:10px;margin-bottom:12px}
+.logo{width:34px;height:34px;border-radius:50%;background:#0e2a35;position:relative;flex:none}
+.logo:before{content:"";position:absolute;left:15px;top:7px;width:5px;height:14px;border-radius:3px;background:var(--accent)}
+.logo:after{content:"";position:absolute;left:12px;top:17px;width:11px;height:11px;border-radius:50%;background:var(--hot)}
+h1{font-size:19px;margin:0;letter-spacing:.5px}
+#sub{font-size:12px;color:var(--muted)}
+#dot{width:9px;height:9px;border-radius:50%;background:var(--dim);margin-left:auto;flex:none}
+#dot.on{background:var(--ok);box-shadow:0 0 8px var(--ok)}
+#fsb{background:var(--card);border:1px solid var(--border);color:var(--text);border-radius:10px;width:38px;height:38px;font-size:19px;line-height:1;flex:none;margin-left:10px}
+.big{width:100%;margin-top:10px;background:#0e7490;color:#fff;border:0;border-radius:10px;padding:12px;font-size:15px;font-weight:600;font-family:inherit}
+.hint{color:var(--dim);font-size:12px;margin-top:8px;text-align:center}
+#fs{display:none;position:fixed;inset:0;background:#000;z-index:50;overflow:hidden}
+#fs img{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);display:block}
+#fs img.rot{transform:translate(-50%,-50%) rotate(90deg)}
+#fsx{position:absolute;right:calc(env(safe-area-inset-right) + 14px);top:calc(env(safe-area-inset-top) + 14px);background:rgba(20,26,37,.85);color:#fff;border:1px solid #3a4558;border-radius:10px;padding:10px 16px;font-size:15px;font-weight:600;font-family:inherit;display:none}
+.tabs{display:flex;background:var(--card);border:1px solid var(--border);border-radius:10px;padding:3px;margin-bottom:12px}
+.tabs button{flex:1;border:0;background:none;color:var(--muted);font:600 14px inherit;font-family:inherit;padding:9px;border-radius:8px}
+.tabs button.on{background:#0e7490;color:#fff}
+.card{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:14px;margin-bottom:12px}
+.ct{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;margin-bottom:10px}
+.ct i{width:9px;height:9px;border-radius:50%;display:inline-block}
+.ct small{font-weight:400;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.gauges{display:flex;gap:10px;justify-content:space-around}
+.g{position:relative;width:46%;max-width:150px;aspect-ratio:1}
+.g svg{width:100%;height:100%;transform:rotate(135deg)}
+.g .v{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center}
+.g b{font-size:28px;line-height:1}
+.g span{font-size:11px;color:var(--muted);margin-top:4px}
+.rows{margin-top:10px}
+.row{display:flex;justify-content:space-between;font-size:13px;padding:4px 0;border-bottom:1px solid #1c2433}
+.row:last-child{border:0}
+.row span{color:var(--muted)}
+.bar{height:7px;background:var(--track);border-radius:4px;overflow:hidden;margin:6px 0 2px}
+.bar div{height:100%;border-radius:4px;width:0;transition:width .5s}
+.big{font-size:30px;font-weight:700}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid2 .card{margin:0}
+.fps{display:none;text-align:center}
+.fps b{font-size:44px}
+#panel{display:none}
+#panel img{width:100%;border-radius:12px;border:1px solid var(--border);display:block;background:#000}
+select{width:100%;margin-top:10px;background:var(--card);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px;font:14px inherit;font-family:inherit}
+#pinbox{display:none;position:fixed;inset:0;background:rgba(5,8,14,.94);z-index:9;align-items:center;justify-content:center;padding:20px}
+#pinbox .card{width:100%;max-width:330px;text-align:center}
+#pinbox input{width:100%;font-size:26px;text-align:center;letter-spacing:8px;background:var(--card2);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:10px;margin:12px 0}
+#pinbox button{width:100%;border:0;background:#14532d;color:#fff;font:600 16px inherit;font-family:inherit;padding:12px;border-radius:10px}
+#err{color:var(--hot);font-size:13px;min-height:18px}
+#off{display:none;text-align:center;color:var(--warn);font-size:13px;margin-bottom:10px}
+footer{text-align:center;color:var(--dim);font-size:11px;margin-top:6px}
+</style></head><body>
+<header><div class="logo"></div><div><h1>TEMPIA</h1><div id="sub">Conectando…</div></div><div id="dot"></div><button id="fsb" title="Pantalla completa">⛶</button></header>
+<div id="off">Sin conexión con el PC. ¿Tempia sigue abierta y estás en la misma Wi-Fi?</div>
+<div class="tabs"><button class="on" data-t="datos">Datos</button><button data-t="panel">Panel</button></div>
+<div id="datos">
+ <div class="card fps" id="fpscard"><div class="ct"><i style="background:var(--ok)"></i>FPS del juego</div><b id="fps">—</b></div>
+ <div class="card"><div class="ct"><i style="background:var(--cpu)"></i>CPU <small id="cpuname"></small></div>
+  <div class="gauges"><div class="g" id="g_ct"></div><div class="g" id="g_cu"></div></div>
+  <div class="rows" id="cpurows"></div></div>
+ <div class="card"><div class="ct"><i style="background:var(--gpu)"></i>GPU <small id="gpuname"></small></div>
+  <div class="gauges"><div class="g" id="g_gt"></div><div class="g" id="g_gu"></div></div>
+  <div class="rows" id="gpurows"></div></div>
+ <div class="grid2">
+  <div class="card"><div class="ct"><i style="background:var(--ram)"></i>RAM</div><div class="big" id="ram">—</div>
+   <div class="bar"><div id="rambar" style="background:var(--ram)"></div></div><div id="ramtxt" style="font-size:12px;color:var(--muted)"></div></div>
+  <div class="card"><div class="ct"><i style="background:var(--accent)"></i>Red</div>
+   <div style="font-size:16px;font-weight:700;color:var(--accent)">↓ <span id="down">—</span></div>
+   <div style="font-size:16px;font-weight:700;color:#f472b6;margin-top:6px">↑ <span id="up">—</span></div></div>
+ </div><div style="height:12px"></div>
+ <div class="card"><div class="ct"><i style="background:var(--disk)"></i>Discos</div><div id="disks"></div></div>
+ <div class="card" id="fancard"><div class="ct"><i style="background:var(--fan)"></i>Ventiladores</div><div class="rows" id="fans"></div></div>
+ <div class="card" id="othcard"><div class="ct"><i style="background:var(--orange)"></i>Otros sensores</div><div class="rows" id="others"></div></div>
+</div>
+<div id="panel"><img id="pimg" alt="Panel de Tempia"><select id="theme"></select>
+ <button class="big" id="fsgo">⛶  Pantalla completa</button>
+ <div class="hint">Se pone horizontal sola. Para salir, toca la pantalla y aprieta «Salir».<br>Para que no se apague, sube el tiempo de «apagar pantalla» del celular.</div></div>
+<div id="fs"><img id="fsimg" alt=""><button id="fsx">✕ Salir</button></div>
+<footer>Tempia · Boldo3108 · se actualiza cada segundo</footer>
+<div id="pinbox"><div class="card"><div class="ct" style="justify-content:center">🔒 PIN de Tempia</div>
+ <div style="font-size:13px;color:var(--muted)">Escribe el PIN que aparece en Tempia → Configuración → Celular.</div>
+ <input id="pin" inputmode="numeric" maxlength="8" autocomplete="off"><div id="err"></div><button id="pinok">Entrar</button></div></div>
+<script>
+const $=id=>document.getElementById(id);
+let pin=localStorage.getItem("tempia_pin")||"", D=null, tab="datos", fails=0, themeSel=localStorage.getItem("tempia_theme")||"";
+function col(v,a){if(v==null)return"var(--dim)";if(v<a-25)return"var(--ok)";if(v<a-10)return"var(--warn)";if(v<a)return"var(--orange)";return"var(--hot)"}
+function lcol(p){if(p==null)return"var(--dim)";return p<60?"var(--ok)":p<85?"var(--warn)":"var(--hot)"}
+function T(c,u=true){if(c==null)return"—";if(D&&D.unit=="F"){return Math.round(c*9/5+32)+(u?"°F":"°")}return Math.round(c)+(u?"°C":"°")}
+function B(n,s){if(n==null)return"—";const u=["B","KB","MB","GB","TB"];let i=0;while(n>=1024&&i<4){n/=1024;i++}return(i==0||n>=100?n.toFixed(0):n.toFixed(1))+" "+u[i]+(s?"/s":"")}
+function gauge(el,txt,frac,color,cap){const r=42,c=2*Math.PI*r,arc=c*.75;frac=Math.max(0,Math.min(1,frac||0));
+ el.innerHTML=`<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="${r}" fill="none" stroke="#232b3a" stroke-width="9" stroke-linecap="round" stroke-dasharray="${arc} ${c}"/>
+ <circle cx="50" cy="50" r="${r}" fill="none" stroke="${color}" stroke-width="9" stroke-linecap="round" stroke-dasharray="${arc*frac} ${c}" style="transition:stroke-dasharray .5s"/></svg>
+ <div class="v"><b style="color:${color}">${txt}</b><span>${cap}</span></div>`}
+function rows(el,list){el.innerHTML=list.filter(x=>x[1]!=null&&x[1]!=="").map(x=>`<div class="row"><span>${x[0]}</span><b style="color:${x[2]||"var(--text)"}">${x[1]}</b></div>`).join("")}
+function render(){const c=D.cpu||{},g=D.gpu||{},r=D.ram||{};
+ $("sub").textContent=(D.host?D.host+" · ":"")+"v"+D.version+" · "+new Date().toLocaleTimeString("es-CL");
+ $("cpuname").textContent=c.name||"";$("gpuname").textContent=g.name||"";
+ gauge($("g_ct"),T(c.temp,false),(c.temp||0)/100,col(c.temp,D.alert_cpu),"Temperatura");
+ gauge($("g_cu"),c.usage!=null?Math.round(c.usage)+"%":"—",(c.usage||0)/100,lcol(c.usage),"Uso");
+ rows($("cpurows"),[["Frecuencia",c.freq?(c.freq/1000).toFixed(2)+" GHz":null],["Potencia",c.power?Math.round(c.power)+" W":null],["Núcleos / hilos",c.cores?c.cores+" / "+c.threads:null]]);
+ gauge($("g_gt"),T(g.temp,false),(g.temp||0)/100,col(g.temp,D.alert_gpu),"Temperatura");
+ gauge($("g_gu"),g.usage!=null?Math.round(g.usage)+"%":"—",(g.usage||0)/100,lcol(g.usage),"Uso");
+ rows($("gpurows"),[["Hotspot",g.hotspot!=null?T(g.hotspot):null,col(g.hotspot,D.alert_gpu+12)],["VRAM",g.mem_total?B(g.mem_used)+" / "+B(g.mem_total):null],
+  ["Potencia",g.power!=null?Math.round(g.power)+" W":null],["Ventilador",g.fan!=null?g.fan+"%":null]]);
+ $("ram").textContent=r.pct!=null?Math.round(r.pct)+"%":"—";$("ram").style.color=lcol(r.pct);
+ $("rambar").style.width=(r.pct||0)+"%";$("ramtxt").textContent=r.total?B(r.used)+" de "+B(r.total):"";
+ $("down").textContent=B((D.net||{}).down,1);$("up").textContent=B((D.net||{}).up,1);
+ $("disks").innerHTML=(D.parts||[]).map(p=>`<div style="display:flex;justify-content:space-between;font-size:13px"><b>${p.name}</b><span style="color:var(--muted)">${B(p.used)} / ${B(p.total)} · ${Math.round(p.pct)}%</span></div><div class="bar"><div style="width:${p.pct}%;background:var(--disk)"></div></div>`).join("")+
+  (D.drives||[]).filter(d=>d.temp!=null).map(d=>`<div class="row"><span>${d.name}</span><b style="color:${col(d.temp,60)}">${T(d.temp)}</b></div>`).join("");
+ const f=D.fans||[];$("fancard").style.display=f.length?"":"none";rows($("fans"),f.map(x=>[x.name,x.rpm!=null?Math.round(x.rpm)+" rpm"+(x.pct!=null?" · "+Math.round(x.pct)+"%":""):"—","var(--fan)"]));
+ const o=D.others||[];$("othcard").style.display=o.length?"":"none";rows($("others"),o.map(x=>[x.name+' <small style="color:var(--dim)">'+x.group+"</small>",T(x.value),col(x.value,80)]));
+ $("fpscard").style.display=D.fps!=null?"block":"none";if(D.fps!=null){$("fps").textContent=D.fps;$("fps").style.color=D.fps>=60?"var(--ok)":D.fps>=30?"var(--warn)":"var(--hot)"}
+ const sel=$("theme");if(!sel.options.length&&D.themes){D.themes.forEach(t=>{const op=document.createElement("option");op.value=t[0];op.textContent="Tema: "+t[1];sel.appendChild(op)});sel.value=themeSel||D.theme}}
+async function load(){try{const res=await fetch("/data.json",{headers:{"X-Pin":pin},cache:"no-store"});
+ if(res.status==401){$("pinbox").style.display="flex";$("dot").className="";return}
+ D=await res.json();fails=0;$("off").style.display="none";$("dot").className="on";render()}
+ catch(e){if(++fails>2){$("off").style.display="block";$("dot").className=""}}}
+function panel(){if(tab!="panel")return;const w=Math.min(1200,Math.round(innerWidth*(devicePixelRatio||1))),h=Math.round(w*2/3);
+ const im=new Image();im.onload=()=>{$("pimg").src=im.src};im.src=`/panel.png?w=${w}&h=${h}&theme=${encodeURIComponent($("theme").value||"")}&pin=${encodeURIComponent(pin)}&t=${Date.now()}`}
+document.querySelectorAll(".tabs button").forEach(b=>b.onclick=()=>{tab=b.dataset.t;document.querySelectorAll(".tabs button").forEach(x=>x.classList.toggle("on",x==b));
+ $("datos").style.display=tab=="datos"?"":"none";$("panel").style.display=tab=="panel"?"block":"none";panel()});
+$("theme").onchange=e=>{themeSel=e.target.value;localStorage.setItem("tempia_theme",themeSel);panel()};
+$("pinok").onclick=async()=>{pin=$("pin").value.trim();const res=await fetch("/data.json",{headers:{"X-Pin":pin}});
+ if(res.status==401){$("err").textContent="PIN incorrecto";return}localStorage.setItem("tempia_pin",pin);$("pinbox").style.display="none";$("err").textContent="";load()};
+let fsOn=false,fsT=null,fsBusy=false;
+const de=document.documentElement;
+function goFull(){try{const r=de.requestFullscreen||de.webkitRequestFullscreen;if(r&&!(document.fullscreenElement||document.webkitFullscreenElement)){
+ const p=r.call(de);if(p&&p.then)p.then(()=>{try{screen.orientation.lock("landscape").catch(()=>{})}catch(e){}}).catch(()=>{})}}catch(e){}}
+function exitFull(){try{if(document.fullscreenElement||document.webkitFullscreenElement)(document.exitFullscreen||document.webkitExitFullscreen).call(document)}catch(e){}}
+function fsLayout(){const W=innerWidth,H=innerHeight,im=$("fsimg"),rot=H>W;im.classList.toggle("rot",rot);
+ im.style.width=(rot?H:W)+"px";im.style.height=(rot?W:H)+"px"}
+function fsFrame(){if(!fsOn||fsBusy)return;fsBusy=true;const L=Math.max(innerWidth,innerHeight),S=Math.min(innerWidth,innerHeight),
+ k=Math.min(devicePixelRatio||1,1600/L,1200/S),w=Math.round(L*k),h=Math.round(S*k),im=new Image();
+ im.onload=()=>{$("fsimg").src=im.src;fsBusy=false};im.onerror=()=>{fsBusy=false};
+ im.src=`/panel.png?w=${w}&h=${h}&theme=${encodeURIComponent($("theme").value||"")}&pin=${encodeURIComponent(pin)}&t=${Date.now()}`}
+function fsOpen(){fsOn=true;document.body.style.overflow="hidden";$("fs").style.display="block";goFull();fsLayout();fsFrame()}
+function fsClose(){fsOn=false;document.body.style.overflow="";$("fs").style.display="none";$("fsx").style.display="none";exitFull()}
+$("fsgo").onclick=fsOpen;
+$("fsb").onclick=()=>{if(tab=="panel")return fsOpen();(document.fullscreenElement||document.webkitFullscreenElement)?exitFull():goFull()};
+$("fs").onclick=e=>{if(e.target.id=="fsx")return fsClose();$("fsx").style.display="block";clearTimeout(fsT);fsT=setTimeout(()=>$("fsx").style.display="none",5000)};
+addEventListener("resize",()=>{if(fsOn){fsLayout();fsFrame()}});
+document.addEventListener("fullscreenchange",()=>{if(!document.fullscreenElement&&fsOn)fsClose()});
+load();setInterval(load,1000);setInterval(panel,2000);setInterval(fsFrame,1500);
+</script></body></html>"""
+
+
+class PhoneServer:
+    """Sirve la página del celular y los datos en vivo (solo lectura) en http://IP:puerto."""
+
+    def __init__(self, app, port):
+        self.app, self.port = app, port
+        self.httpd = None
+        self.error = None
+
+    def start(self):
+        import http.server
+        app = self.app
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            server_version = "Tempia"
+
+            def log_message(self, *a):
+                pass
+
+            def _send(self, code, body, ctype, extra=None):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                for k, v in (extra or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(body)
+
+            def _pin_ok(self, query):
+                want = str(app.cfg["phone"].get("pin") or "")
+                if not want:
+                    return True
+                import hmac
+                got = self.headers.get("X-Pin") or (query.get("pin") or [""])[0]
+                return hmac.compare_digest(str(got), want)
+
+            def do_GET(self):
+                from urllib.parse import urlparse, parse_qs
+                u = urlparse(self.path)
+                q = parse_qs(u.query)
+                try:
+                    if u.path in ("/", "/index.html"):
+                        self._send(200, PHONE_HTML.encode("utf-8"), "text/html; charset=utf-8")
+                    elif u.path == "/manifest.json":
+                        man = {"name": "Tempia", "short_name": "Tempia", "start_url": "/", "display": "standalone",
+                               "background_color": BG, "theme_color": BG,
+                               "icons": [{"src": "/icon.png", "sizes": "256x256", "type": "image/png"}]}
+                        self._send(200, json.dumps(man).encode(), "application/manifest+json")
+                    elif u.path == "/icon.png":
+                        p = resource_path("tempia.png")
+                        self._send(200, open(p, "rb").read() if os.path.exists(p) else b"", "image/png")
+                    elif u.path == "/data.json":
+                        if not self._pin_ok(q):
+                            self._send(401, b'{"error":"pin"}', "application/json")
+                            return
+                        self._send(200, json.dumps(app.phone_data()).encode("utf-8"), "application/json")
+                    elif u.path == "/panel.png":
+                        if not self._pin_ok(q):
+                            self._send(401, b"", "text/plain")
+                            return
+                        import io
+                        w = max(240, min(1600, int((q.get("w") or ["960"])[0])))
+                        h = max(160, min(1200, int((q.get("h") or ["640"])[0])))
+                        th = (q.get("theme") or [""])[0] or app.cfg["panel"].get("theme", "default")
+                        if th not in PANEL_THEMES:
+                            th = "default"
+                        img = render_panel(app.last or {}, th, w, h, bool(app.cfg["fahrenheit"]),
+                                           bool(app.cfg["panel"].get("h24", True)))
+                        buf = io.BytesIO()
+                        img.save(buf, "PNG", optimize=False)
+                        self._send(200, buf.getvalue(), "image/png")
+                    else:
+                        self._send(404, b"No encontrado", "text/plain; charset=utf-8")
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+                except Exception as e:  # pragma: no cover
+                    try:
+                        self._send(500, str(e).encode("utf-8", "replace"), "text/plain; charset=utf-8")
+                    except Exception:
+                        pass
+
+        try:
+            self.httpd = http.server.ThreadingHTTPServer(("0.0.0.0", self.port), Handler)
+            self.httpd.daemon_threads = True
+        except OSError as e:
+            self.httpd = None
+            self.error = (f"El puerto {self.port} está ocupado por otro programa. Prueba con otro número."
+                          if getattr(e, "winerror", None) == 10048 or e.errno in (98, 48, 10048) else str(e))
+            return False
+        self.error = None
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        return True
+
+    def stop(self):
+        if self.httpd is not None:
+            try:
+                self.httpd.shutdown()
+                self.httpd.server_close()
+            except Exception:
+                pass
+            self.httpd = None
+
+
+def local_ip():
+    """IP del PC en la red de la casa (no envía nada a internet)."""
+    import socket
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.connect(("10.255.255.255", 1))
+        return s.getsockname()[0]
+    except Exception:
+        return "127.0.0.1"
+    finally:
+        s.close()
+
+
+def qr_image(text, box=6):
+    import qrcode
+    q = qrcode.QRCode(border=2, box_size=box)
+    q.add_data(text)
+    q.make(fit=True)
+    img = q.make_image(fill_color="black", back_color="white")
+    img = img.get_image() if hasattr(img, "get_image") else getattr(img, "_img", img)
+    return img.convert("RGB")
+
+
 CARD_NAMES = [("cpu", "CPU"), ("gpu", "GPU"), ("ram", "Memoria RAM"), ("disks", "Discos"),
               ("net", "Red"), ("fans", "Ventiladores"), ("others", "Otros sensores")]
 
@@ -800,6 +1093,7 @@ DEFAULT_CONFIG = {
     },
     "tray_minimize": True,
     "panel": {"theme": "default", "target": "window480", "autostart": False, "h24": True},
+    "phone": {"enabled": False, "port": 8085, "pin": ""},
 }
 
 
@@ -2530,6 +2824,9 @@ class TempiaApp:
         self._build_ui()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.tray = TrayIcon(self)
+        self.phone = None
+        if self.cfg["phone"].get("enabled"):
+            self.start_phone()
         self.root.bind("<Unmap>", self._on_unmap, add="+")
         if self.cfg["panel"].get("autostart"):
             self.root.after(1500, self.open_panel)
@@ -3453,7 +3750,7 @@ class TempiaApp:
             anchor="w", padx=px(14), pady=(px(16), px(10)))
         self.nav_btns = {}
         for key, label in (("general", "General"), ("main", "Ventana principal"), ("sensors", "Sensores"),
-                           ("mini", "Modo mini"), ("panel", "Pantalla"), ("diag", "Diagnóstico"),
+                           ("mini", "Modo mini"), ("panel", "Pantalla"), ("phone", "Celular"), ("diag", "Diagnóstico"),
                            ("about", "Acerca de")):
             b = FlatButton(nav, label, lambda k=key: self._settings_tab(k), bg=CARD, font_size=10)
             b.configure(anchor="w")
@@ -4509,6 +4806,188 @@ class TempiaApp:
                     self.tray.notify("Tempia sigue funcionando aquí. Haz clic en el ícono para volver a abrirla.")
         self.root.after(60, go)
 
+    # ============================================================ ver en el celular
+    def phone_url(self):
+        return f"http://{local_ip()}:{int(self.cfg['phone'].get('port') or PHONE_PORT)}"
+
+    def start_phone(self):
+        self.stop_phone()
+        self.phone = PhoneServer(self, int(self.cfg["phone"].get("port") or PHONE_PORT))
+        return self.phone.start()
+
+    def stop_phone(self):
+        if self.phone is not None:
+            self.phone.stop()
+        self.phone = None
+
+    def phone_data(self):
+        """Datos que ve el celular (solo lectura)."""
+        s = self.last or {}
+        c = s.get("cpu") or {}
+        g = (s.get("gpus") or [{}])[0] or {}
+        ram = s.get("ram") or {}
+        fps = None
+        r = self.fps_reader
+        if r is not None and not r.error:
+            try:
+                fps = r.fps()
+            except Exception:
+                fps = None
+        hidden = set(self.cfg["hidden_sensors"])
+        try:
+            fans = [{"name": self.fan_name(f), "rpm": f.get("rpm"), "pct": f.get("pct")} for f in self.visible_fans(s)]
+        except Exception:
+            fans = []
+        return {
+            "version": APP_VERSION, "host": platform.node(), "unit": "F" if self.cfg["fahrenheit"] else "C",
+            "alert_cpu": self.cfg["cpu_alert"], "alert_gpu": self.cfg["gpu_alert"],
+            "cpu": {k: c.get(k) for k in ("name", "temp", "usage", "freq", "power", "cores", "threads")},
+            "gpu": {k: g.get(k) for k in ("name", "temp", "hotspot", "usage", "power", "mem_used", "mem_total", "fan")},
+            "ram": {k: ram.get(k) for k in ("pct", "used", "total")},
+            "parts": [{k: p.get(k) for k in ("name", "pct", "used", "total")} for p in s.get("parts") or []],
+            "drives": [{"name": d.get("name"), "temp": d.get("temp")} for d in s.get("drives") or []],
+            "net": s.get("net") or {},
+            "fans": fans,
+            "others": [{"group": o.get("group"), "name": o.get("name"), "value": o.get("value")}
+                       for o in s.get("others") or [] if o.get("id") not in hidden],
+            "fps": fps,
+            "themes": [[k, th["name"]] for k, th in PANEL_THEMES.items()],
+            "theme": self.cfg["panel"].get("theme", "default"),
+        }
+
+    def allow_phone_firewall(self):
+        """Regla del firewall de Windows para el puerto del celular, solo en redes privadas (casa)."""
+        port = int(self.cfg["phone"].get("port") or PHONE_PORT)
+        name = "Tempia (ver en el celular)"
+        try:
+            subprocess.run(["netsh", "advfirewall", "firewall", "delete", "rule", f"name={name}"],
+                           capture_output=True, timeout=15, creationflags=0x08000000)
+            r = subprocess.run(["netsh", "advfirewall", "firewall", "add", "rule", f"name={name}", "dir=in",
+                                "action=allow", "protocol=TCP", f"localport={port}", "profile=private"],
+                               capture_output=True, text=True, encoding="mbcs", errors="replace", timeout=15,
+                               creationflags=0x08000000)
+            return r.returncode == 0, (r.stdout or r.stderr or "").strip()
+        except Exception as e:
+            return False, str(e)
+
+    def _tab_phone(self, p):
+        ph = self.cfg["phone"]
+        p = self._scrollable(p)
+        box = self._section(p, "Ver en el celular",
+                            "Mira las temperaturas y el uso de tu PC en vivo desde el celular, sin instalar nada: "
+                            "solo con el navegador. El celular tiene que estar en la misma Wi-Fi que el PC.")
+        running = self.phone is not None and self.phone.httpd is not None
+
+        def toggle(v):
+            ph["enabled"] = v
+            save_config(self.cfg)
+            self.start_phone() if v else self.stop_phone()
+            self._settings_tab("phone")
+        make_check(box, "Activar «Ver en el celular»", bool(ph.get("enabled")), toggle).pack(anchor="w")
+
+        if ph.get("enabled") and not running:
+            err = self.phone.error if self.phone is not None else "No se pudo iniciar."
+            tk.Label(box, text=f"⚠ {err}", bg=CARD, fg=HOT_RED, font=(FONT, 9), justify="left",
+                     wraplength=px(500)).pack(anchor="w", pady=(px(6), 0))
+        if running:
+            url = self.phone_url()
+            row = tk.Frame(box, bg=CARD)
+            row.pack(fill="x", pady=(px(10), 0))
+            if HAS_PIL:
+                try:
+                    from PIL import ImageTk
+                    img = qr_image(url, box=max(3, px(4)))
+                    self._phone_qr = ImageTk.PhotoImage(img, master=row)
+                    tk.Label(row, image=self._phone_qr, bg=CARD, bd=0).pack(side="left", padx=(0, px(16)))
+                except Exception as e:  # pragma: no cover
+                    print("QR:", e)
+            info = tk.Frame(row, bg=CARD)
+            info.pack(side="left", fill="both", expand=True)
+            tk.Label(info, text="✓ Funcionando", bg=CARD, fg=OK_GREEN, font=(FONT, 10, "bold")).pack(anchor="w")
+            tk.Label(info, text="1. Escanea el código con la cámara del celular,\n    o escribe esta dirección en su navegador:",
+                     bg=CARD, fg=MUTED, font=(FONT, 9), justify="left").pack(anchor="w", pady=(px(6), px(2)))
+            tk.Label(info, text=url, bg=CARD, fg=ACCENT, font=(FONT, 14, "bold")).pack(anchor="w")
+            tk.Label(info, text="2. Para tenerlo como app: en el menú del navegador elige\n"
+                                "    «Agregar a pantalla de inicio».",
+                     bg=CARD, fg=MUTED, font=(FONT, 9), justify="left").pack(anchor="w", pady=(px(8), 0))
+            br = tk.Frame(info, bg=CARD)
+            br.pack(anchor="w", pady=(px(10), 0))
+            cp = FlatButton(br, "📋  Copiar dirección", None, bg=CARD_2)
+
+            def copy():
+                self.root.clipboard_clear()
+                self.root.clipboard_append(url)
+                cp.configure(text="✓ Copiada")
+            cp.command = copy
+            cp.pack(side="left")
+            FlatButton(br, "Ver en este PC", lambda: webbrowser.open(url), bg=CARD_2).pack(side="left", padx=(px(6), 0))
+
+        box = self._section(p, "PIN (opcional)", "Si pones un PIN, el celular lo pedirá la primera vez. "
+                                                 "Así nadie más en tu Wi-Fi puede mirar.")
+        r = tk.Frame(box, bg=CARD)
+        r.pack(fill="x")
+        e = tk.Entry(r, width=10, bg=CARD_2, fg=TEXT, insertbackground=TEXT, relief="flat", justify="center",
+                     font=(FONT, 12, "bold"), highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT)
+        e.insert(0, ph.get("pin") or "")
+        e.pack(side="left", ipady=px(3))
+        msg = tk.Label(box, text=("PIN activo." if ph.get("pin") else "Sin PIN: cualquiera en tu Wi-Fi con la "
+                                                                     "dirección puede ver los datos."),
+                       bg=CARD, fg=DIM, font=(FONT, 8))
+
+        def set_pin(v):
+            v = "".join(ch for ch in v if ch.isalnum())[:8]
+            ph["pin"] = v
+            save_config(self.cfg)
+            e.delete(0, "end")
+            e.insert(0, v)
+            msg.configure(text=f"PIN guardado: {v}" if v else "PIN quitado.", fg=OK_GREEN)
+        FlatButton(r, "Guardar", lambda: set_pin(e.get()), bg=CARD_2).pack(side="left", padx=(px(8), 0))
+        FlatButton(r, "Crear uno al azar", lambda: set_pin(f"{random.SystemRandom().randint(0, 9999):04d}"),
+                   bg=CARD_2).pack(side="left", padx=(px(6), 0))
+        FlatButton(r, "Sin PIN", lambda: set_pin(""), bg=CARD_2).pack(side="left", padx=(px(6), 0))
+        msg.pack(anchor="w", pady=(px(6), 0))
+
+        box = self._section(p, "Si el celular no carga la página")
+        tk.Label(box, text="• Revisa que el celular esté en la misma Wi-Fi que el PC (no en datos móviles).\n"
+                           "• Windows puede estar bloqueando la conexión: aprieta el botón de abajo para "
+                           "permitir a Tempia en redes privadas (la de tu casa).\n"
+                           "• Si tu red de Windows figura como «pública», cámbiala a «privada» en "
+                           "Configuración de Windows → Red e Internet.",
+                 bg=CARD, fg=MUTED, font=(FONT, 9), justify="left", wraplength=px(500)).pack(anchor="w")
+        fr = tk.Frame(box, bg=CARD)
+        fr.pack(fill="x", pady=(px(8), 0))
+        fw_msg = tk.Label(box, text="", bg=CARD, fg=DIM, font=(FONT, 8), justify="left", wraplength=px(500))
+
+        def fw():
+            ok, out = self.allow_phone_firewall()
+            fw_msg.configure(text="✓ Permitido en el firewall de Windows (redes privadas)." if ok
+                             else f"No se pudo (¿Tempia está como administrador?): {out[:160]}",
+                             fg=OK_GREEN if ok else HOT_RED)
+        FlatButton(fr, "🛡  Permitir en el firewall de Windows", fw, bg=CARD_2).pack(side="left")
+        fw_msg.pack(anchor="w", pady=(px(6), 0))
+        r = tk.Frame(box, bg=CARD)
+        r.pack(fill="x", pady=(px(10), 0))
+        tk.Label(r, text="Puerto", bg=CARD, fg=TEXT, font=(FONT, 10), width=8, anchor="w").pack(side="left")
+        ep = tk.Entry(r, width=7, bg=CARD_2, fg=TEXT, insertbackground=TEXT, relief="flat", justify="center",
+                      font=(FONT, 10), highlightthickness=1, highlightbackground=BORDER, highlightcolor=ACCENT)
+        ep.insert(0, str(ph.get("port") or PHONE_PORT))
+        ep.pack(side="left", ipady=px(2))
+
+        def set_port():
+            try:
+                v = int(ep.get())
+            except ValueError:
+                return
+            ph["port"] = min(65000, max(1025, v))
+            save_config(self.cfg)
+            if ph.get("enabled"):
+                self.start_phone()
+            self._settings_tab("phone")
+        FlatButton(r, "Cambiar", set_port, bg=CARD_2, font_size=8, padx=10, pady=3).pack(side="left", padx=(px(8), 0))
+        tk.Label(r, text="(normalmente no hay que tocarlo)", bg=CARD, fg=DIM, font=(FONT, 8)).pack(side="left", padx=px(8))
+        tk.Label(p, text="El celular solo puede mirar: no puede cambiar nada de tu PC.", bg=BG, fg=DIM,
+                 font=(FONT, 9)).pack(anchor="w", pady=(px(10), px(6)))
+
     def _sync_fps(self):
         """PresentMon corre solo mientras el modo mini está abierto y muestra FPS."""
         want = self.mini is not None and "fps" in (self.cfg["mini"]["items"] or [])
@@ -4585,6 +5064,7 @@ class TempiaApp:
             self.fps_reader.stop()
             self.fps_reader = None
         self.close_panel()
+        self.stop_phone()
         if self._panel_exec is not None:
             self._panel_exec.shutdown(wait=False)
         if self.tray is not None:

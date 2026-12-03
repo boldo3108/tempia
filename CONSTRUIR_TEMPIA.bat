@@ -46,7 +46,7 @@ echo  [4/4] Creando Tempia.exe ...
 pyinstaller --noconfirm --clean --onefile --windowed --uac-admin ^
   --name Tempia --icon tempia.ico ^
   --add-data "lhm;lhm" --add-data "presentmon;presentmon" --add-data "tempia.ico;." --add-data "tempia.png;." ^
-  --collect-all pythonnet --collect-all clr_loader --hidden-import pynvml --hidden-import pystray._win32 ^
+  --collect-all pythonnet --collect-all clr_loader --hidden-import pynvml --hidden-import pystray._win32 --hidden-import qrcode ^
   tempia.py
 if errorlevel 1 (
   echo  [X] Error al crear el ejecutable.

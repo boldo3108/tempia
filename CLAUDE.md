@@ -6,7 +6,7 @@ Creada por **Boldo3108** (Patricio, Chile). Todo en **español**: interfaz, mens
 - Repo: https://github.com/boldo3108/tempia (público)
 - Descarga: https://github.com/boldo3108/tempia/releases/latest/download/Tempia.exe
 - Se publica en su página **boldo3108.cl** (repo `boldo3108/portafolio`, ver más abajo)
-- Versión actual: **1.3.0** (`APP_VERSION` en `tempia.py`)
+- Versión actual: **1.4.0** (`APP_VERSION` en `tempia.py`)
 
 ## El dueño
 - No es programador: aprende con IA. Explicar en simple, sin jerga, y entregar cosas listas para usar.
@@ -18,7 +18,7 @@ Creada por **Boldo3108** (Patricio, Chile). Todo en **español**: interfaz, mens
 | Archivo | Qué es |
 |---|---|
 | `tempia.py` | Toda la app (~3000 líneas, tkinter). |
-| `requirements.txt` | psutil, nvidia-ml-py, pythonnet, pyinstaller, pillow, pystray |
+| `requirements.txt` | psutil, nvidia-ml-py, pythonnet, pyinstaller, pillow, pystray, qrcode |
 | `descargar_lhm.ps1` | Baja LibreHardwareMonitor v0.9.6 (`LibreHardwareMonitor.zip`, net472) y copia sus DLL a `lhm/` |
 | `descargar_presentmon.ps1` | Baja PresentMon 2.5.1 (Intel, MIT) a `presentmon/PresentMon.exe` (FPS del modo mini) |
 | `CONSTRUIR_TEMPIA.bat` | Compila el .exe a mano en Windows (venv + LHM + PyInstaller) |
@@ -45,6 +45,7 @@ Creada por **Boldo3108** (Patricio, Chile). Todo en **español**: interfaz, mens
 8. **`TempiaApp`**: ventana principal (tarjetas CPU, GPU, RAM, Discos, Red, Ventiladores, Otros sensores), ventanas de **Ventiladores**, **Configuración** (pestañas General, Ventana principal, Sensores, Modo mini, Diagnóstico, Acerca de), **Mi PC** y **modo mini** flotante. El modo mini se dibuja como imagen con Pillow (`_mini_layout`, `_mini_text_layer`, `_mini_compose`) y en Windows se muestra con `LayeredWindow` (UpdateLayeredWindow, transparencia por píxel): la opacidad afecta solo al fondo. Tiene 6 tamaños (`MINI_SIZES`), resolución fija opcional (`res_w`/`res_h`), imagen de fondo JPG/PNG/GIF (`load_bg_frames`, copia en `%APPDATA%\Tempia\fondo_mini.*`, ajuste en `open_bg_editor`) y estilo de letras (`mini.style`: colores y sombra `SHADOWS`, dibujadas con `draw_texts`).
 9. **Pantalla secundaria** (`render_panel`, `PANEL_THEMES` con 10 temas, `_panel_bg`): panel tipo "sensor panel" diseñado en 480×320 y escalado; se abre en ventana o a pantalla completa en el monitor elegido (`list_monitors`). Se dibuja en un hilo aparte (`_update_panel` / `_show_panel_frame`). Configuración → Pantalla.
 10. **Bandeja del sistema** (`TrayIcon`, pystray): al minimizar, Tempia se esconde junto a la hora (`tray_minimize`). El menú llama a la interfaz con `ui_call` (cola `ui_q` que vacía `_poll`). PyInstaller necesita `--hidden-import pystray._win32`.
+11. **Ver en el celular** (`PhoneServer`, `PHONE_HTML`, `phone_data`, `_tab_phone`): servidor web propio (ThreadingHTTPServer, puerto 8085) en la Wi-Fi de la casa. Rutas `/` (página móvil), `/data.json`, `/panel.png` (usa `render_panel`), `/manifest.json`, `/icon.png`. Solo lectura. PIN opcional (`X-Pin` o `?pin=`). QR con `qrcode`. Botón para regla de firewall (netsh, solo redes privadas). Configuración → Celular.
 
 ## Probar
 - En Windows: `python tempia.py` (para sensores reales: consola como administrador y `lhm/` descargado con `descargar_lhm.ps1`).

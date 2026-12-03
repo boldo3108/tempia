@@ -65,7 +65,7 @@ jobs:
           python -m PyInstaller --noconfirm --clean --onefile --windowed --uac-admin
           --name Tempia --icon tempia.ico --version-file version_win.txt
           --add-data "lhm;lhm" --add-data "presentmon;presentmon" --add-data "tempia.ico;." --add-data "tempia.png;."
-          --collect-all pythonnet --collect-all clr_loader --hidden-import pynvml --hidden-import pystray._win32
+          --collect-all pythonnet --collect-all clr_loader --hidden-import pynvml --hidden-import pystray._win32 --hidden-import qrcode
           tempia.py
 
       - name: Notas de la versión

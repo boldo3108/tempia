@@ -4,3 +4,4 @@ pythonnet>=3.0.5
 pyinstaller>=6.0
 pillow>=10.0
 pystray>=0.19
+qrcode>=7.4
